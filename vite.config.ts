@@ -1,3 +1,4 @@
+
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
@@ -6,6 +7,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    base: '/neuron/',
     plugins: [
       react(),
       tailwindcss(),
@@ -40,7 +42,7 @@ export default defineConfig(() => {
       format: 'es' as const,
     },
     server: {
-      // Optional watch/HMR override via DISABLE_HMR env var.
+      // Optional watch/HMR override via DISABLE_HMR env VAR.
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
