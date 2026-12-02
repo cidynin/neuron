@@ -26,8 +26,8 @@ test('getEmojipediaSlug resolves unicode-emoji-json slugs cleanly', () => {
 });
 
 test('getEmojiImageUrls builds valid vendor CDN URLs and omits native', () => {
-  const nativeVendor = EMOJI_VENDORS.find((v) => v.id === 'native')!;
-  assert.deepEqual(getEmojiImageUrls('😀', nativeVendor), []);
+  const notoVendor = EMOJI_VENDORS.find((v) => v.id === 'noto-emoji')!;
+  assert.deepEqual(getEmojiImageUrls('😀', notoVendor), []);
 
   const appleVendor = EMOJI_VENDORS.find((v) => v.id === 'apple')!;
   const appleUrls = getEmojiImageUrls('😀', appleVendor);

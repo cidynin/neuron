@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Note } from '../types/neuron';
 import {
+  buildGalleryAlbumsAndPhotos,
   buildGalleryEntries,
+  extractAlbumBlocksFromContent,
   extractImageReferences,
   formatBytes,
   formatImageMarkdown,
   insertImageMarkdownAtCaret,
   removeImageReferenceFromContent,
+  serializeAlbumMarkdown,
   type StoredImage,
 } from './images';
 
@@ -112,4 +115,42 @@ test('formatBytes renders readable sizes', () => {
   assert.equal(formatBytes(512), '512 B');
   assert.equal(formatBytes(2048), '2 KB');
   assert.equal(formatBytes(1.5 * 1024 * 1024), '1.5 MB');
+});
+
+test('album serialization, single-image unwrap on removal, and gallery album grouping work cleanly', () => {
+  const albumMd = serializeAlbumMarkdown([
+    { imageId: 'a1', alt: 'cover.png' },
+    { imageId: 'a2', alt: 'detail.png' },
+    { imageId: 'a3', alt: 'extra.png' },
+  ]);
+  const extracted = extractAlbumBlocksFromContent(`intro\n${albumMd}\noutro`);
+  assert.equal(extracted.length, 1);
+  assert.equal(extracted[0].items.length, 3);
+
+  // Removing 1 of 3 keeps :::album
+  const afterRemoveOne = removeImageReferenceFromContent(albumMd, 'a2');
+  assert.equal(extractAlbumBlocksFromContent(afterRemoveOne)[0].items.length, 2);
+
+  // Removing down to 1 unwraps to standard standalone image markdown
+  const afterRemoveTwo = removeImageReferenceFromContent(afterRemoveOne, 'a3');
+  assert.equal(afterRemoveTwo, '![cover.png](neuron-img://a1)');
+
+  const images: StoredImage[] = [
+    { id: 'a1', name: 'cover.png', mimeType: 'image/png', dataUrl: 'd1', width: 100, height: 100, sizeBytes: 10, createdAt: 1 },
+    { id: 'a2', name: 'detail.png', mimeType: 'image/png', dataUrl: 'd2', width: 100, height: 100, sizeBytes: 10, createdAt: 2 },
+    { id: 's1', name: 'solo.png', mimeType: 'image/png', dataUrl: 'd3', width: 100, height: 100, sizeBytes: 10, createdAt: 3 },
+  ];
+  const notes: Note[] = [
+    {
+      id: 'n1',
+      content: `My album\n:::album\n![cover.png](neuron-img://a1)\n![detail.png](neuron-img://a2)\n:::\n![solo.png](neuron-img://s1)`,
+      createdAt: 1,
+      updatedAt: 50,
+    },
+  ];
+  const gallery = buildGalleryAlbumsAndPhotos(images, notes);
+  assert.equal(gallery.albums.length, 1);
+  assert.deepEqual(gallery.albums[0].imageIds, ['a1', 'a2']);
+  assert.equal(gallery.standaloneEntries.length, 1);
+  assert.equal(gallery.standaloneEntries[0].image.id, 's1');
 });

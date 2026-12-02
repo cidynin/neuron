@@ -115,19 +115,14 @@ export const LINE_SPACING_OPTIONS: LineSpacingOption[] = [
 
 export const TEXT_WIDTH_OPTIONS: TextWidthOption[] = [
   {
-    id: 'narrow',
-    label: 'narrow',
-    maxWidthCss: '38rem',
-  },
-  {
     id: 'default',
     label: 'default',
-    maxWidthCss: '56rem',
+    maxWidthCss: '66rem',
   },
   {
     id: 'wide',
     label: 'wide',
-    maxWidthCss: '76rem',
+    maxWidthCss: '90rem',
   },
 ];
 
@@ -167,7 +162,7 @@ export function isValidLineSpacing(value: unknown): value is LineSpacing {
 }
 
 export function isValidTextWidth(value: unknown): value is TextWidth {
-  return value === 'narrow' || value === 'default' || value === 'wide';
+  return value === 'default' || value === 'wide';
 }
 
 export function isValidScrollbarStyle(value: unknown): value is ScrollbarStyle {
@@ -191,5 +186,5 @@ export function getLineSpacingById(id: LineSpacing): LineSpacingOption {
 }
 
 export function getTextWidthById(id: TextWidth): TextWidthOption {
-  return TEXT_WIDTH_OPTIONS.find((opt) => opt.id === id) ?? TEXT_WIDTH_OPTIONS[1];
+  return TEXT_WIDTH_OPTIONS.find((opt) => opt.id === id) ?? TEXT_WIDTH_OPTIONS[0];
 }

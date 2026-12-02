@@ -9,25 +9,31 @@ import {
 } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  BookPlus,
   ChevronDown,
   ChevronRight,
-  EyeOff,
+  Hash,
   ImagePlus,
 } from 'lucide-react';
 import type {
   ColorPalette,
   EmojiVendorOption,
+  FontOption,
+  HarperDialectId,
   LineSpacing,
   PixelCanvasSize,
   SoundId,
   SoundVolume,
+  TextAlignMode,
   TextSize,
   TextWidth,
   UiSize,
 } from '../types/neuron';
+import { resolveFontCssFamily } from '../data/palettes';
 import { getLineSpacingById } from '../data/sizing';
-import type { StoredImage } from '../utils/images';
+import {
+  serializeAlbumMarkdown,
+  type StoredImage,
+} from '../utils/images';
 import {
   getEmojiImageUrls,
   searchEmojis,
@@ -35,7 +41,9 @@ import {
   type EmojiSearchItem,
 } from '../utils/emojiVendor';
 import {
+  applyMultiLineAlignment,
   applyMultiLineColor,
+  applyMultiLineFont,
   applyMultiLineHeading,
   applyMultiLineInlineToggle,
   applyMultiLinePrefix,
@@ -47,22 +55,30 @@ import {
   type MultiLineSelection,
 } from '../utils/multiLineSelection';
 import {
+  applyAlignmentToRawLine,
   applyHeadingToRawLine,
   computeHiddenLineIndices,
   parseMarkdownLines,
   renumberOrderedLists,
+  splitParsedLineParts,
   toggleRawLinePrefix,
   toggleTaskCheckboxAtLine,
   type ParsedLine,
 } from '../utils/obsidianMarkdown';
 import {
+  applyExplicitStyleToRange,
   applyRunColor,
+  applyRunFont,
+  clearRunsFormat,
   domToRuns,
   expandPlainRunsInlineShortcuts,
   findEmojiShortcodeMatch,
   findVisibleTextRangeInDom,
+  formatTypingStyleAttribute,
+  getEffectiveStyleAtOffset,
   getVisibleOffsetForDomPoint,
   getVisibleSelectionOffsets,
+  hasAnyActiveTypingMark,
   inlineMarkdownToHtml,
   inlineMarkdownToRuns,
   measureCollapsedCaretRectInLine,
@@ -74,23 +90,37 @@ import {
   splitRunsAt,
   stepVisibleOffsetByGrapheme,
   toggleRunFormat,
+  toggleTypingStyleProp,
   type DomNodeLike,
   type EmojiRenderTarget,
   type EmojiResolver,
+  type FontCssResolver,
   type InlineToggleProp,
   type StyledRun,
+  type TypingStyle,
 } from '../utils/wysiwygMarkdown';
+import {
+  clearRawLinePrefix,
+  indentRawListLine,
+  matchEditorShortcut,
+  outdentRawListLine,
+  toggleOrConvertTaskLine,
+  type EditorShortcutAction,
+} from '../utils/shortcuts';
 import {
   classifyKey,
   classifyKeyEventForSound,
   playTypingSound,
 } from '../utils/soundEngine';
+import { getAutocorrectReplacement } from '../utils/spellcheck';
 import {
-  findMisspellings,
-  getAutocorrectReplacement,
-  getSpellingSuggestions,
-  type SpellIssue,
-} from '../utils/spellcheck';
+  buildMaskedLineText,
+  computeSyncLintIssues,
+  filterAndSortIssues,
+  harperEngine,
+  type HarperSuggestion,
+  type NeuronLintIssue,
+} from '../utils/harperEngine';
 import {
   createEmptyPixelCanvas,
   serializePixelCanvas,
@@ -102,9 +132,27 @@ import {
   type DocumentBlock,
 } from '../utils/tableBox';
 import { EmojiGlyph } from './EmojiGlyph';
+import { HarperLintOverlay } from './HarperLintOverlay';
+import { HarperLintPopover, type HarperPopoverState } from './HarperLintPopover';
 import { ImageLightbox } from './ImageLightbox';
-import { InlineImageBlock } from './InlineImageBlock';
+import { InlineImageBlock, type ResolvedAlbumItem } from './InlineImageBlock';
+import {
+  LatexComposerPopover,
+  type LatexComposerState,
+} from './LatexComposerPopover';
 import { JewelCrest } from './NeuronStar';
+import { computeCrestGeometry } from '../utils/crestGeometry';
+import {
+  findNextNonDividerVisiblePos,
+  formatDividerLine,
+  removeDividerLineFromLines,
+  type DividerStyle,
+} from '../utils/divider';
+import {
+  DividerStylePopover,
+  DividerVisual,
+  type DividerPopoverState,
+} from './DividerBlock';
 import { PixelCanvasBlock } from './PixelCanvasBlock';
 import {
   getSelectionFormattingState,
@@ -114,6 +162,23 @@ import {
   type SelectionToolbarPosition,
 } from './SelectionToolbar';
 import { TableBoxBlock } from './TableBoxBlock';
+import {
+  detectAutoFractionAtCaret,
+  findLatexCommandMatch,
+  getLatexSlotTemplate,
+  parseLatexToSlotEditorState,
+  searchLatexCommands,
+  type LatexCommandEntry,
+} from '../utils/latex';
+import {
+  extractTagsFromContent,
+  findInlineHashTagMatch,
+  normalizeTagText,
+  rankTagSuggestions,
+} from '../utils/tags';
+
+const EMPTY_WORD_SET = new Set<string>();
+const EMPTY_ISSUES: NeuronLintIssue[] = [];
 
 interface EditorCanvasProps {
   noteId: string;
@@ -122,20 +187,32 @@ interface EditorCanvasProps {
   soundVolume: SoundVolume;
   uiSize: UiSize;
   textSize: TextSize;
+  font?: string;
+  availableFonts?: FontOption[];
   lineSpacing: LineSpacing;
   textWidth: TextWidth;
+  isEditorActive?: boolean;
+  readOnly?: boolean;
   spellcheckEnabled: boolean;
   autocorrectEnabled: boolean;
+  harperGrammarEnabled?: boolean;
+  harperDialect?: HarperDialectId;
+  harperLintConfig?: Record<string, boolean>;
   boxShortcutEnabled: boolean;
   pixelShortcutEnabled: boolean;
+  latexEnabled?: boolean;
   pixelCanvasSize: PixelCanvasSize;
   dyslexicMode: boolean;
   emojiVendor: EmojiVendorOption;
   palette: ColorPalette;
   customDictionary: string[];
+  existingTags?: string[];
   images: StoredImage[];
   focusLineRequest?: { noteId: string; lineNumber: number; nonce: number } | null;
+  onSearchTag?: (tag: string) => void;
+  onDisableHarperRule?: (ruleKey: string) => void;
   onUploadImages: (files: FileList | File[], insertAtCaret?: number) => Promise<void>;
+  onUploadImageFiles?: (files: FileList | File[]) => Promise<StoredImage[]>;
   onRenameImage: (imageId: string, nextName: string) => void;
   onUpdateImage?: (updated: StoredImage) => void;
   onRemoveImageFromNote: (imageId: string) => void;
@@ -148,19 +225,17 @@ interface EditorCanvasProps {
   onRedo?: () => string | null;
 }
 
-interface SpellPopoverState {
-  lineIndex: number;
-  issue: SpellIssue;
-  suggestions: string[];
-  top: number;
-  left: number;
-}
-
 interface CaretCoords {
   left: number;
   top: number;
   height: number;
+  crestWidth: number;
   lineHeight: number;
+  textLeft: number;
+  textTop: number;
+  edgeHeight: number;
+  fontSizePx: number;
+  fontWeight: string;
 }
 
 function getHeadingScaleStyle(parsed: ParsedLine): React.CSSProperties {
@@ -203,33 +278,27 @@ function hasUnstyledEmojiInDom(
   return walk(el);
 }
 
-function computeLineMisspellings(
-  runs: StyledRun[],
-  customWords: Set<string>,
-  ignoredWords: Set<string>,
-  activeCaretInLine: number | null,
-): SpellIssue[] {
-  const plain = runsToPlainText(runs);
-  if (!plain) return [];
 
-  // Identify plain-text ranges belonging to inline code spans so they aren't spellchecked
-  const codeRanges: Array<[number, number]> = [];
+function findAtomicTokenRangeAtOffset(
+  runs: StyledRun[],
+  offset: number,
+  dir: -1 | 1,
+): { start: number; end: number } | null {
   let cursor = 0;
   for (const r of runs) {
-    const end = cursor + r.text.length;
-    if (r.code) codeRanges.push([cursor, end]);
+    const start = cursor;
+    const end = start + r.text.length;
+    if (r.tag || r.latex) {
+      if (dir === -1 && offset > start && offset <= end) {
+        return { start, end };
+      }
+      if (dir === 1 && offset >= start && offset < end) {
+        return { start, end };
+      }
+    }
     cursor = end;
   }
-
-  return findMisspellings(
-    plain,
-    customWords,
-    ignoredWords,
-    activeCaretInLine,
-  ).filter(
-    (issue) =>
-      !codeRanges.some(([cs, ce]) => issue.start < ce && issue.end > cs),
-  );
+  return null;
 }
 
 interface LineBlockProps {
@@ -243,12 +312,17 @@ interface LineBlockProps {
   hiddenUnderHeaderCount: number;
   dyslexicMode: boolean;
   emojiVendor: EmojiVendorOption;
+  latexEnabled: boolean;
   uiSize: UiSize;
   textSize: TextSize;
   lineSpacing: LineSpacing;
   textWidth: TextWidth;
   lineGapPx: number;
+  lineIssues: NeuronLintIssue[];
+  layoutSignature: string;
+  readOnly: boolean;
   resolveEmoji: EmojiResolver;
+  resolveFont: FontCssResolver;
   pendingSelectionRef: React.MutableRefObject<{
     lineIndex: number;
     start: number;
@@ -282,6 +356,17 @@ interface LineBlockProps {
   onToggleTask: (parsed: ParsedLine) => void;
   onToggleFold: (lineIndex: number) => void;
   onMeasureActive: () => void;
+  onClickTag?: (tag: string) => void;
+  onClickLatex?: (
+    lineIndex: number,
+    targetEl: HTMLElement,
+    tex: string,
+    displayMode: boolean,
+    startOffset: number,
+    endOffset: number,
+  ) => void;
+  isDividerSelected: boolean;
+  onClickDivider: (lineIndex: number, rect: DOMRect) => void;
 }
 
 const LineBlock = memo(function LineBlock({
@@ -295,12 +380,17 @@ const LineBlock = memo(function LineBlock({
   hiddenUnderHeaderCount,
   dyslexicMode,
   emojiVendor,
+  latexEnabled,
   uiSize,
   textSize,
   lineSpacing,
   textWidth,
   lineGapPx,
+  lineIssues,
+  layoutSignature,
+  readOnly,
   resolveEmoji,
+  resolveFont,
   pendingSelectionRef,
   consumeLocalEcho,
   registerEditable,
@@ -314,9 +404,16 @@ const LineBlock = memo(function LineBlock({
   onToggleTask,
   onToggleFold,
   onMeasureActive,
+  onClickTag,
+  onClickLatex,
+  isDividerSelected,
+  onClickDivider,
 }: LineBlockProps) {
   const editableRef = useRef<HTMLDivElement | null>(null);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const lastVendorIdRef = useRef<string>(emojiVendor.id);
+  const lastLatexEnabledRef = useRef<boolean>(latexEnabled);
+  const lastFontResolverRef = useRef<FontCssResolver>(resolveFont);
   const isComposingRef = useRef<boolean>(false);
 
   const scaleStyle = useMemo(() => getHeadingScaleStyle(parsed), [parsed]);
@@ -342,6 +439,8 @@ const LineBlock = memo(function LineBlock({
     if (!el || isComposingRef.current) return;
 
     const vendorChanged = lastVendorIdRef.current !== emojiVendor.id;
+    const latexChanged = lastLatexEnabledRef.current !== latexEnabled;
+    const fontChanged = lastFontResolverRef.current !== resolveFont;
     const isFocusedLiveEl = document.activeElement === el;
     const hasPendingSel = Boolean(pendingSelectionRef.current);
     const wasLocalEcho = consumeLocalEcho(block.lineIndex, bodyText);
@@ -350,22 +449,35 @@ const LineBlock = memo(function LineBlock({
     if (
       !wasLocalEcho ||
       vendorChanged ||
+      latexChanged ||
+      fontChanged ||
       hasPendingSel ||
       !isFocusedLiveEl ||
       hasRawEmoji
     ) {
       const currentDomRuns = domToRuns(el as unknown as DomNodeLike);
-      const targetRuns = inlineMarkdownToRuns(bodyText);
-      if (!runsEqual(currentDomRuns, targetRuns) || vendorChanged || hasRawEmoji) {
+      const targetRuns = inlineMarkdownToRuns(bodyText, {}, { latexEnabled });
+      if (
+        !runsEqual(currentDomRuns, targetRuns) ||
+        vendorChanged ||
+        latexChanged ||
+        fontChanged ||
+        hasRawEmoji
+      ) {
         let preserveSel: { start: number; end: number } | null = null;
         if (!pendingSelectionRef.current && hasRawEmoji && isFocusedLiveEl) {
           preserveSel = getVisibleSelectionOffsets(el);
         }
-        const targetHtml = inlineMarkdownToHtml(bodyText, resolveEmoji);
+        const targetHtml = inlineMarkdownToHtml(bodyText, resolveEmoji, {
+          latexEnabled,
+          resolveFont,
+        });
         if (el.innerHTML !== targetHtml) {
           el.innerHTML = targetHtml;
         }
         lastVendorIdRef.current = emojiVendor.id;
+        lastLatexEnabledRef.current = latexEnabled;
+        lastFontResolverRef.current = resolveFont;
         if (preserveSel) {
           setVisibleSelectionOffsets(
             el,
@@ -376,6 +488,8 @@ const LineBlock = memo(function LineBlock({
         }
       } else {
         lastVendorIdRef.current = emojiVendor.id;
+        lastLatexEnabledRef.current = latexEnabled;
+        lastFontResolverRef.current = resolveFont;
       }
     }
 
@@ -383,18 +497,20 @@ const LineBlock = memo(function LineBlock({
     const pending = pendingSelectionRef.current;
     if (pending && pending.lineIndex === block.lineIndex) {
       pendingSelectionRef.current = null;
-      if (document.activeElement !== el) {
-        el.focus({ preventScroll: true });
+      if (!readOnly) {
+        if (document.activeElement !== el) {
+          el.focus({ preventScroll: true });
+        }
+        setVisibleSelectionOffsets(
+          el,
+          pending.start,
+          pending.end,
+          Boolean(pending.preferOutsideInlineEnd),
+        );
       }
-      setVisibleSelectionOffsets(
-        el,
-        pending.start,
-        pending.end,
-        Boolean(pending.preferOutsideInlineEnd),
-      );
     }
 
-    if (isActiveLine) {
+    if (isActiveLine && !readOnly) {
       onMeasureActive();
     }
   }, [
@@ -403,10 +519,13 @@ const LineBlock = memo(function LineBlock({
     consumeLocalEcho,
     emojiVendor,
     isActiveLine,
+    latexEnabled,
     lineSpacing,
     onMeasureActive,
     pendingSelectionRef,
+    readOnly,
     resolveEmoji,
+    resolveFont,
     textSize,
     textWidth,
     uiSize,
@@ -441,6 +560,7 @@ const LineBlock = memo(function LineBlock({
         marginBottom: parsed.kind === 'heading' ? undefined : `${lineGapPx}px`,
       }}
       onMouseDown={(e) => {
+        if (readOnly) return;
         if (e.target === e.currentTarget) {
           e.preventDefault();
           const el = editableRef.current;
@@ -458,7 +578,7 @@ const LineBlock = memo(function LineBlock({
       }}
     >
       {/* Heading collapse chevron in left gutter */}
-      {parsed.kind === 'heading' && (
+      {parsed.kind === 'heading' && !readOnly && (
         <button
           type="button"
           aria-label={isCollapsed ? 'Expand section' : 'Collapse section'}
@@ -491,6 +611,7 @@ const LineBlock = memo(function LineBlock({
         <button
           type="button"
           role="checkbox"
+          disabled={readOnly}
           aria-checked={Boolean(parsed.checked)}
           aria-label={parsed.checked ? 'Uncheck task' : 'Complete task'}
           data-task-checkbox={parsed.checked ? 'checked' : 'unchecked'}
@@ -498,9 +619,11 @@ const LineBlock = memo(function LineBlock({
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
             e.stopPropagation();
-            onToggleTask(parsed);
+            if (!readOnly) onToggleTask(parsed);
           }}
-          className="mt-[0.28em] mr-3 inline-flex h-[0.74em] w-[0.74em] shrink-0 cursor-pointer items-center justify-center rounded-[3px] border-[1.6px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+          className={`mt-[0.28em] mr-3 inline-flex h-[0.74em] w-[0.74em] shrink-0 items-center justify-center rounded-[3px] border-[1.6px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)] ${
+            readOnly ? 'cursor-default' : 'cursor-pointer'
+          }`}
           style={{
             ...scaleStyle,
             borderColor: parsed.checked
@@ -555,13 +678,20 @@ const LineBlock = memo(function LineBlock({
       )}
 
       {/* Clean WYSIWYG Editable Plane — Zero Shadow Delimiters */}
-      <div className="relative min-w-0 flex-1">
+      <div ref={wrapperRef} className="relative min-w-0 flex-1">
         {parsed.kind === 'divider' && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-0 h-[1.5px] w-[min(36rem,82vw)] -translate-y-1/2 opacity-55"
-            style={{ backgroundColor: 'var(--neuron-muted)' }}
-          />
+          <div className="absolute inset-x-0 top-1/2 z-10 -translate-y-1/2">
+            <DividerVisual
+              lineIndex={block.lineIndex}
+              styleType={parsed.dividerStyle ?? 'solid'}
+              color={parsed.dividerColor}
+              isSelected={isDividerSelected}
+              readOnly={readOnly}
+              onClick={(rect) => {
+                if (!readOnly) onClickDivider(block.lineIndex, rect);
+              }}
+            />
+          </div>
         )}
 
         <div
@@ -569,10 +699,12 @@ const LineBlock = memo(function LineBlock({
             editableRef.current = el;
             registerEditable(block.lineIndex, el);
           }}
-          contentEditable
+          contentEditable={!readOnly}
           suppressContentEditableWarning
-          role="textbox"
-          aria-multiline="false"
+          role={readOnly ? undefined : 'textbox'}
+          aria-multiline={readOnly ? undefined : 'false'}
+          aria-readonly={readOnly || undefined}
+          tabIndex={readOnly ? -1 : 0}
           aria-label={
             block.lineIndex === 0
               ? 'Note editor'
@@ -582,11 +714,21 @@ const LineBlock = memo(function LineBlock({
             isPrimaryTestId ? 'note-editor' : `note-line-${block.lineIndex}`
           }
           data-line-editor={block.lineIndex}
-          data-in-multi-selection={inMultiSelection && bodyText.length === 0 ? 'true' : undefined}
+          data-align={parsed.align ?? 'left'}
+          data-in-multi-selection={!readOnly && inMultiSelection && bodyText.length === 0 ? 'true' : undefined}
           spellCheck={false}
           autoCorrect="off"
           autoCapitalize="off"
-          onMouseDown={(e) => onLineMouseDown(block.lineIndex, e)}
+          onMouseDown={(e) => {
+            if (readOnly) return;
+            const targetEl = e.target as HTMLElement | null;
+            if (targetEl?.closest('[data-tag], [data-latex]')) {
+              e.preventDefault();
+              e.stopPropagation();
+              return;
+            }
+            onLineMouseDown(block.lineIndex, e);
+          }}
           onFocus={(e) => {
             const el = e.currentTarget;
             const vis = getVisibleSelectionOffsets(el);
@@ -619,7 +761,10 @@ const LineBlock = memo(function LineBlock({
             }
             const el = e.currentTarget;
             // Clean stray <br> left by browser when line becomes completely empty
-            if (el.textContent === '' && !el.querySelector('img')) {
+            if (
+              el.textContent === '' &&
+              !el.querySelector('img, [data-tag], [data-latex]')
+            ) {
               if (el.innerHTML !== '') {
                 el.innerHTML = '';
               }
@@ -668,9 +813,75 @@ const LineBlock = memo(function LineBlock({
           }}
           onClick={(e) => {
             const el = e.currentTarget;
-            const vis = getVisibleSelectionOffsets(el);
-            if (vis) {
-              onSyncLineSelection(block.lineIndex, vis.start, vis.end, true);
+            const targetEl = e.target as HTMLElement | null;
+            const tagEl = targetEl?.closest<HTMLElement>('[data-tag]');
+            if (tagEl && el.contains(tagEl)) {
+              const tagVal = tagEl.getAttribute('data-tag');
+              if (tagVal) {
+                e.preventDefault();
+                e.stopPropagation();
+                onClickTag?.(tagVal);
+                return;
+              }
+            }
+            if (readOnly) {
+              return;
+            }
+            const latexEl = targetEl?.closest<HTMLElement>('[data-latex]');
+            if (latexEl && el.contains(latexEl)) {
+              const tex = latexEl.getAttribute('data-latex') ?? '';
+              const isDisplay = latexEl.getAttribute('data-latex-display') === '1';
+              const parent = latexEl.parentNode;
+              const childIdx = parent
+                ? Array.prototype.indexOf.call(parent.childNodes, latexEl)
+                : -1;
+              const startOff =
+                parent && childIdx >= 0
+                  ? getVisibleOffsetForDomPoint(el, parent, childIdx)
+                  : 0;
+              const endOff =
+                parent && childIdx >= 0
+                  ? getVisibleOffsetForDomPoint(el, parent, childIdx + 1)
+                  : tex.length;
+              e.preventDefault();
+              e.stopPropagation();
+              onClickLatex?.(
+                block.lineIndex,
+                latexEl,
+                tex,
+                isDisplay,
+                startOff,
+                endOff,
+              );
+              return;
+            }
+            const linkEl = targetEl?.closest<HTMLAnchorElement>('[data-neuron-link]');
+            if (linkEl && el.contains(linkEl) && !e.altKey) {
+              const sel = window.getSelection();
+              const isCollapsed = !sel || sel.isCollapsed;
+              if (isCollapsed) {
+                const rawHref =
+                  linkEl.getAttribute('href') ?? linkEl.getAttribute('data-neuron-link') ?? '';
+                if (/^(?:https?:\/\/|mailto:)/i.test(rawHref)) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const opener = document.createElement('a');
+                  opener.href = rawHref;
+                  opener.target = '_blank';
+                  opener.rel = 'noopener noreferrer';
+                  opener.style.display = 'none';
+                  document.body.appendChild(opener);
+                  opener.click();
+                  opener.remove();
+                  return;
+                }
+              }
+            }
+            if (!readOnly) {
+              const vis = getVisibleSelectionOffsets(el);
+              if (vis) {
+                onSyncLineSelection(block.lineIndex, vis.start, vis.end, true);
+              }
             }
           }}
           onErrorCapture={(e) => {
@@ -696,7 +907,9 @@ const LineBlock = memo(function LineBlock({
               }
             }
           }}
-          className={`neuron-ce w-full break-words whitespace-pre-wrap caret-transparent text-[var(--neuron-text)] transition-[font-size] duration-150 focus:outline-none ${baseTypographyClass} ${headingTypographyClass} ${quoteTypographyClass} ${taskDoneClass}`}
+          className={`neuron-ce w-full break-words whitespace-pre-wrap text-[var(--neuron-text)] focus:outline-none ${
+            readOnly ? 'cursor-default select-text' : 'caret-transparent'
+          } ${baseTypographyClass} ${headingTypographyClass} ${quoteTypographyClass} ${taskDoneClass}`}
           style={{
             ...scaleStyle,
             lineHeight:
@@ -708,11 +921,22 @@ const LineBlock = memo(function LineBlock({
                 ? `${scaleStyle.lineHeight ?? 1.24}em`
                 : 'var(--neuron-line-height)',
             fontFamily: 'var(--neuron-font)',
+            textAlign: parsed.align ?? 'left',
           }}
         />
 
+        {!readOnly && (
+          <HarperLintOverlay
+            editableEl={editableRef.current}
+            wrapperEl={wrapperRef.current}
+            issues={lineIssues}
+            bodyText={bodyText}
+            layoutSignature={layoutSignature}
+          />
+        )}
+
         {/* Collapsed section fold badge */}
-        {isCollapsed && hiddenUnderHeaderCount > 0 && (
+        {!readOnly && isCollapsed && hiddenUnderHeaderCount > 0 && (
           <button
             type="button"
             onClick={(e) => {
@@ -735,20 +959,27 @@ const LineBlock = memo(function LineBlock({
   prev.parsed.kind === next.parsed.kind &&
   prev.parsed.headingLevel === next.parsed.headingLevel &&
   prev.parsed.checked === next.parsed.checked &&
+  prev.parsed.align === next.parsed.align &&
   prev.bodyText === next.bodyText &&
   prev.isPrimaryTestId === next.isPrimaryTestId &&
   prev.isActiveLine === next.isActiveLine &&
   prev.inMultiSelection === next.inMultiSelection &&
+  prev.isDividerSelected === next.isDividerSelected &&
   prev.isCollapsed === next.isCollapsed &&
   prev.hiddenUnderHeaderCount === next.hiddenUnderHeaderCount &&
   prev.dyslexicMode === next.dyslexicMode &&
   prev.emojiVendor.id === next.emojiVendor.id &&
+  prev.latexEnabled === next.latexEnabled &&
   prev.uiSize === next.uiSize &&
   prev.textSize === next.textSize &&
   prev.lineSpacing === next.lineSpacing &&
   prev.textWidth === next.textWidth &&
   prev.lineGapPx === next.lineGapPx &&
-  prev.resolveEmoji === next.resolveEmoji,
+  prev.lineIssues === next.lineIssues &&
+  prev.layoutSignature === next.layoutSignature &&
+  prev.readOnly === next.readOnly &&
+  prev.resolveEmoji === next.resolveEmoji &&
+  prev.resolveFont === next.resolveFont,
 );
 
 export function EditorCanvas({
@@ -758,20 +989,32 @@ export function EditorCanvas({
   soundVolume,
   uiSize,
   textSize,
+  font = 'sans',
+  availableFonts = [],
   lineSpacing,
   textWidth,
+  isEditorActive = true,
+  readOnly = false,
   spellcheckEnabled,
   autocorrectEnabled,
+  harperGrammarEnabled = true,
+  harperDialect = 'american',
+  harperLintConfig = {},
   boxShortcutEnabled,
   pixelShortcutEnabled,
+  latexEnabled = true,
   pixelCanvasSize,
   dyslexicMode,
   emojiVendor,
   palette,
   customDictionary,
+  existingTags = [],
   images,
   focusLineRequest,
+  onSearchTag,
+  onDisableHarperRule,
   onUploadImages,
+  onUploadImageFiles,
   onRenameImage,
   onUpdateImage,
   onRemoveImageFromNote,
@@ -783,9 +1026,15 @@ export function EditorCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const emojiPopoverRef = useRef<HTMLDivElement | null>(null);
+  const tagAutocompleteRef = useRef<HTMLDivElement | null>(null);
+  const latexAutocompleteRef = useRef<HTMLDivElement | null>(null);
+  const latexPopoverRef = useRef<HTMLDivElement | null>(null);
+  const latexInputRef = useRef<HTMLInputElement | null>(null);
+  const dividerPopoverRef = useRef<HTMLDivElement | null>(null);
   const hiddenImageInputRef = useRef<HTMLInputElement | null>(null);
   const lineRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const typingTimerRef = useRef<number | null>(null);
+  const lintIdleTimerRef = useRef<number | null>(null);
   const dragWatchdogRef = useRef<number | null>(null);
   const pendingSelectionRef = useRef<{
     lineIndex: number;
@@ -793,6 +1042,7 @@ export function EditorCanvas({
     end: number;
     preferOutsideInlineEnd?: boolean;
   } | null>(null);
+  const pendingBoxFocusStartLineRef = useRef<number | null>(null);
   const pendingLocalEchoesRef = useRef<Map<number, string[]>>(new Map());
   const mouseDragRef = useRef<{
     active: boolean;
@@ -810,28 +1060,51 @@ export function EditorCanvas({
   const [caretIndex, setCaretIndex] = useState<number>(0);
   const [isFocused, setIsFocused] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
+  const [crestPulseNonce, setCrestPulseNonce] = useState(0);
   const [activeTypingCaret, setActiveTypingCaret] = useState<{
     lineIndex: number;
     offset: number;
   } | null>(null);
   const [ignoredWords, setIgnoredWords] = useState<string[]>([]);
-  const [spellPopover, setSpellPopover] = useState<SpellPopoverState | null>(null);
+  const [ignoredIssueIds, setIgnoredIssueIds] = useState<string[]>([]);
+  const [spellPopover, setSpellPopover] = useState<HarperPopoverState | null>(null);
   const [dismissedEmojiStart, setDismissedEmojiStart] = useState<number | null>(null);
   const [emojiActiveIdx, setEmojiActiveIdx] = useState(0);
   const emojiPickGuardRef = useRef<{ key: string; time: number } | null>(null);
+  const [dismissedHashTagStart, setDismissedHashTagStart] = useState<number | null>(null);
+  const [hashTagActiveIdx, setHashTagActiveIdx] = useState(0);
+  const [dismissedLatexCmdStart, setDismissedLatexCmdStart] = useState<number | null>(null);
+  const [latexCmdActiveIdx, setLatexCmdActiveIdx] = useState(0);
+  const [harperReady, setHarperReady] = useState(() => harperEngine.isReady());
+  const [harperResultNonce, setHarperResultNonce] = useState(0);
   const [collapsedHeaders, setCollapsedHeaders] = useState<Set<number>>(() => new Set());
   const [toolbarPos, setToolbarPos] = useState<SelectionToolbarPosition | null>(null);
   const [caretCoords, setCaretCoords] = useState<CaretCoords>({
-    left: 0,
-    top: 0,
+    left: -3.2,
+    top: 2,
     height: 36,
+    crestWidth: 2.5,
     lineHeight: 44,
+    textLeft: 0,
+    textTop: 0,
+    edgeHeight: 44,
+    fontSizePx: 24,
+    fontWeight: '400',
   });
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [isAllSelected, setIsAllSelected] = useState(false);
   const allSelectStampRef = useRef<number>(0);
   const [selectionSyncNonce, setSelectionSyncNonce] = useState(0);
-  const [lightboxImage, setLightboxImage] = useState<StoredImage | null>(null);
+  const [lightboxTarget, setLightboxTarget] = useState<{
+    anchorLineIndex: number;
+    anchorImageId: string;
+    initialIndex: number;
+    fallbackImage?: StoredImage;
+  } | null>(null);
+  const [latexComposer, setLatexComposer] = useState<LatexComposerState | null>(null);
+  const [dividerPopover, setDividerPopover] = useState<DividerPopoverState | null>(null);
+  const hasOpenOverlayRef = useRef(false);
+  hasOpenOverlayRef.current = Boolean(latexComposer || dividerPopover);
 
   const activeLineIndexRef = useRef(activeLineIndex);
   activeLineIndexRef.current = activeLineIndex;
@@ -839,10 +1112,38 @@ export function EditorCanvas({
   selectionRangeRef.current = selectionRange;
   const isFocusedRef = useRef(isFocused);
   isFocusedRef.current = isFocused;
-  const lineSpellCacheRef = useRef<{
-    signature: unknown[];
-    entries: Map<string, SpellIssue[]>;
+  const [pendingTypingStyle, setPendingTypingStyle] = useState<{
+    lineIndex: number;
+    offset: number;
+    style: TypingStyle;
   } | null>(null);
+  const pendingTypingStyleRef = useRef<{
+    lineIndex: number;
+    offset: number;
+    style: TypingStyle;
+  } | null>(null);
+  const updatePendingTypingStyle = useCallback(
+    (next: { lineIndex: number; offset: number; style: TypingStyle } | null) => {
+      pendingTypingStyleRef.current = next;
+      setPendingTypingStyle(next);
+    },
+    [],
+  );
+  const harperCacheRef = useRef<{
+    configSig: string;
+    entries: Map<
+      string,
+      {
+        excludedRanges: Array<[number, number]>;
+        issues: NeuronLintIssue[];
+      }
+    >;
+    inFlight: Set<string>;
+  }>({
+    configSig: '',
+    entries: new Map(),
+    inFlight: new Set(),
+  });
 
   const consumeLocalEcho = useCallback((lineIndex: number, bodyMd: string): boolean => {
     const queue = pendingLocalEchoesRef.current.get(lineIndex);
@@ -891,17 +1192,66 @@ export function EditorCanvas({
     [emojiVendor],
   );
 
+  const resolveFont = useCallback<FontCssResolver>(
+    (fontId) => resolveFontCssFamily(fontId, availableFonts),
+    [availableFonts],
+  );
+
   const parsedLines = useMemo(() => parseMarkdownLines(content), [content]);
   const blocks = useMemo(() => parseDocumentBlocks(content), [content]);
   const foldInfo = useMemo(
-    () => computeHiddenLineIndices(parsedLines, collapsedHeaders),
-    [parsedLines, collapsedHeaders],
+    () =>
+      computeHiddenLineIndices(
+        parsedLines,
+        readOnly ? new Set() : collapsedHeaders,
+      ),
+    [parsedLines, collapsedHeaders, readOnly],
   );
 
   const imageMap = useMemo(
     () => new Map(images.map((img) => [img.id, img])),
     [images],
   );
+
+  const activeLightboxBlock = useMemo<
+    Extract<DocumentBlock, { type: 'image' | 'album' }> | null
+  >(() => {
+    if (!lightboxTarget) return null;
+    const atAnchor = blocks.find(
+      (b): b is Extract<DocumentBlock, { type: 'image' | 'album' }> =>
+        b.type === 'image'
+          ? b.lineIndex === lightboxTarget.anchorLineIndex
+          : b.type === 'album'
+            ? b.startLineIndex === lightboxTarget.anchorLineIndex
+            : false,
+    );
+    if (atAnchor) {
+      return atAnchor;
+    }
+    return (
+      blocks.find(
+        (b): b is Extract<DocumentBlock, { type: 'image' | 'album' }> =>
+          (b.type === 'image' && b.imageId === lightboxTarget.anchorImageId) ||
+          (b.type === 'album' &&
+            b.items.some((it) => it.imageId === lightboxTarget.anchorImageId)),
+      ) ?? null
+    );
+  }, [blocks, lightboxTarget]);
+
+  const activeLightboxAlbumImages = useMemo<StoredImage[]>(() => {
+    if (!lightboxTarget) return [];
+    if (!activeLightboxBlock) {
+      return lightboxTarget.fallbackImage ? [lightboxTarget.fallbackImage] : [];
+    }
+    if (activeLightboxBlock.type === 'image') {
+      const img =
+        imageMap.get(activeLightboxBlock.imageId) ?? lightboxTarget.fallbackImage;
+      return img ? [img] : [];
+    }
+    return activeLightboxBlock.items
+      .map((it) => imageMap.get(it.imageId))
+      .filter((img): img is StoredImage => Boolean(img));
+  }, [activeLightboxBlock, imageMap, lightboxTarget]);
 
   const customWordSet = useMemo(
     () => new Set(customDictionary.map((w) => w.toLowerCase())),
@@ -928,114 +1278,240 @@ export function EditorCanvas({
     return visibleLineIndices[0] ?? 0;
   }, [visibleLineIndices, activeLineIndex]);
 
-  // Synchronous per-line memoized misspellings so live DOM and highlights stay in exact sync with zero flicker
-  const lineMisspellingsMap = useMemo(() => {
-    const map = new Map<number, SpellIssue[]>();
-    if (!spellcheckEnabled) return map;
+  const parseBodyRuns = useCallback(
+    (bodyMd: string) => inlineMarkdownToRuns(bodyMd, {}, { latexEnabled }),
+    [latexEnabled],
+  );
 
-    const sig = [customWordSet, ignoredWordSet];
-    let cache = lineSpellCacheRef.current;
-    if (
-      !cache ||
-      cache.signature[0] !== sig[0] ||
-      cache.signature[1] !== sig[1]
-    ) {
-      cache = { signature: sig, entries: new Map() };
-      lineSpellCacheRef.current = cache;
+  const ignoredIssueSet = useMemo(
+    () => new Set(ignoredIssueIds),
+    [ignoredIssueIds],
+  );
+
+  const layoutSignature = useMemo(
+    () =>
+      `${uiSize}:${textSize}:${lineSpacing}:${textWidth}:${dyslexicMode ? '1' : '0'}:${emojiVendor.id}:${latexEnabled ? '1' : '0'}`,
+    [uiSize, textSize, lineSpacing, textWidth, dyslexicMode, emojiVendor.id, latexEnabled],
+  );
+
+  const effectiveHarperLintConfig = useMemo(
+    () => ({
+      ...harperLintConfig,
+      SpellCheck: spellcheckEnabled,
+    }),
+    [harperLintConfig, spellcheckEnabled],
+  );
+
+  const effectiveHarperConfigSig = useMemo(
+    () =>
+      JSON.stringify({
+        d: harperDialect,
+        s: spellcheckEnabled,
+        g: harperGrammarEnabled,
+        c: effectiveHarperLintConfig,
+        w: [...customDictionary].sort(),
+        l: latexEnabled,
+      }),
+    [
+      harperDialect,
+      spellcheckEnabled,
+      harperGrammarEnabled,
+      effectiveHarperLintConfig,
+      customDictionary,
+      latexEnabled,
+    ],
+  );
+
+  useEffect(() => {
+    const unsub = harperEngine.subscribe(() => {
+      setHarperReady(harperEngine.isReady());
+      setHarperResultNonce((n) => n + 1);
+    });
+    if (spellcheckEnabled || harperGrammarEnabled) {
+      void harperEngine.ensureLinter();
     }
+    return unsub;
+  }, [spellcheckEnabled, harperGrammarEnabled]);
+
+  useEffect(() => {
+    if (readOnly || (!spellcheckEnabled && !harperGrammarEnabled)) return;
+
+    const cache = harperCacheRef.current;
+    if (cache.configSig !== effectiveHarperConfigSig) {
+      cache.configSig = effectiveHarperConfigSig;
+      cache.entries.clear();
+      cache.inFlight.clear();
+    }
+
+    let cancelled = false;
+    const pendingJobs: Array<{ cacheKey: string; runs: StyledRun[] }> = [];
 
     for (const block of blocks) {
       if (block.type !== 'line') continue;
       if (foldInfo.hiddenIndices.has(block.lineIndex)) continue;
       const parsed = parsedLines[block.lineIndex];
       if (!parsed || parsed.kind === 'codeblock' || parsed.kind === 'divider') continue;
-      const bodyText = parsed.raw.slice(parsed.bodyStart - parsed.start);
-      if (!bodyText) continue;
+      const { bodyMd: bodyText } = splitParsedLineParts(parsed);
+      if (!bodyText.trim()) continue;
+      const cacheKey = bodyText;
+      if (cache.entries.has(cacheKey) || cache.inFlight.has(cacheKey)) continue;
+      const runs = parseBodyRuns(bodyText);
+      cache.inFlight.add(cacheKey);
+      pendingJobs.push({ cacheKey, runs });
+    }
 
-      let baseIssues = cache.entries.get(bodyText);
-      if (baseIssues === undefined) {
-        const runs = inlineMarkdownToRuns(bodyText);
-        baseIssues = computeLineMisspellings(
-          runs,
-          customWordSet,
-          ignoredWordSet,
-          null,
-        );
-        if (cache.entries.size > 600) {
-          cache.entries.clear();
+    if (pendingJobs.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      for (const job of pendingJobs) {
+        if (cancelled) {
+          cache.inFlight.delete(job.cacheKey);
+          continue;
         }
-        cache.entries.set(bodyText, baseIssues);
+        const { excludedRanges } = buildMaskedLineText(job.runs);
+        void harperEngine
+          .lintLine(job.runs, {
+            dialect: harperDialect,
+            grammarEnabled: harperGrammarEnabled,
+            lintConfig: effectiveHarperLintConfig,
+            customWords: customDictionary,
+            customWordSet: EMPTY_WORD_SET,
+            ignoredWordSet: EMPTY_WORD_SET,
+            activeCaretInLine: null,
+          })
+          .then((issues) => {
+            if (cancelled || cache.configSig !== effectiveHarperConfigSig) return;
+            if (cache.entries.size > 600) {
+              cache.entries.clear();
+            }
+            cache.entries.set(job.cacheKey, { excludedRanges, issues });
+            setHarperResultNonce((n) => n + 1);
+          })
+          .catch(() => {
+            // Leave fallback spellcheck active on transient worker errors
+          })
+          .finally(() => {
+            cache.inFlight.delete(job.cacheKey);
+          });
       }
+    }, 55);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      for (const job of pendingJobs) {
+        cache.inFlight.delete(job.cacheKey);
+      }
+    };
+  }, [
+    blocks,
+    customDictionary,
+    effectiveHarperConfigSig,
+    effectiveHarperLintConfig,
+    foldInfo.hiddenIndices,
+    harperDialect,
+    harperGrammarEnabled,
+    harperReady,
+    parseBodyRuns,
+    parsedLines,
+    spellcheckEnabled,
+  ]);
+
+  // Synchronous per-line Harper / fallback issues map so DOM overlays stay in exact sync
+  const lineIssuesMap = useMemo(() => {
+    const map = new Map<number, NeuronLintIssue[]>();
+    if (readOnly || (!spellcheckEnabled && !harperGrammarEnabled)) return map;
+
+    const cache = harperCacheRef.current;
+    const cacheValid = cache.configSig === effectiveHarperConfigSig;
+
+    for (const block of blocks) {
+      if (block.type !== 'line') continue;
+      if (foldInfo.hiddenIndices.has(block.lineIndex)) continue;
+      const parsed = parsedLines[block.lineIndex];
+      if (!parsed || parsed.kind === 'codeblock' || parsed.kind === 'divider') continue;
+      const { bodyMd: bodyText } = splitParsedLineParts(parsed);
+      if (!bodyText.trim()) continue;
 
       const activeCaretForLine =
         activeTypingCaret && activeTypingCaret.lineIndex === block.lineIndex
           ? activeTypingCaret.offset
           : null;
 
-      const filteredIssues =
-        activeCaretForLine === null
-          ? baseIssues
-          : baseIssues.filter(
-              (issue) =>
-                !(
-                  activeCaretForLine >= issue.start &&
-                  activeCaretForLine <= issue.end
-                ),
-            );
+      let issues: NeuronLintIssue[] = [];
+      const cached = cacheValid ? cache.entries.get(bodyText) : undefined;
+      if (cached) {
+        issues = filterAndSortIssues(
+          cached.issues,
+          cached.excludedRanges,
+          customWordSet,
+          ignoredWordSet,
+          activeCaretForLine,
+        );
+      } else if (spellcheckEnabled || harperGrammarEnabled) {
+        issues = computeSyncLintIssues(parseBodyRuns(bodyText), {
+          customWords: customWordSet,
+          ignoredWords: ignoredWordSet,
+          activeCaretInLine: activeCaretForLine,
+          spellcheckEnabled,
+          grammarEnabled: harperGrammarEnabled,
+          lintConfig: effectiveHarperLintConfig,
+        });
+      }
 
-      if (filteredIssues.length > 0) {
-        map.set(block.lineIndex, filteredIssues);
+      const activeTagMatchForLine =
+        isFocused && block.lineIndex === activeLineIndex
+          ? findInlineHashTagMatch(
+              runsToPlainText(parseBodyRuns(bodyText)).slice(
+                0,
+                Math.min(caretIndex, bodyText.length),
+              ),
+            )
+          : null;
+      const skipTagRange =
+        activeTagMatchForLine &&
+        dismissedHashTagStart !== activeTagMatchForLine.hashStart
+          ? { start: activeTagMatchForLine.hashStart, end: caretIndex }
+          : null;
+
+      const filtered = issues.filter((issue) => {
+        if (ignoredIssueSet.has(issue.id)) return false;
+        if (issue.severity === 'spelling' && !spellcheckEnabled) return false;
+        if (issue.severity === 'grammar' && !harperGrammarEnabled) return false;
+        if (
+          skipTagRange &&
+          issue.start < skipTagRange.end &&
+          issue.end > skipTagRange.start
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      if (filtered.length > 0) {
+        map.set(block.lineIndex, filtered);
       }
     }
     return map;
   }, [
-    spellcheckEnabled,
-    blocks,
-    foldInfo.hiddenIndices,
-    parsedLines,
+    activeLineIndex,
     activeTypingCaret,
+    blocks,
+    caretIndex,
     customWordSet,
+    dismissedHashTagStart,
+    effectiveHarperConfigSig,
+    effectiveHarperLintConfig,
+    foldInfo.hiddenIndices,
+    harperGrammarEnabled,
+    harperResultNonce,
+    ignoredIssueSet,
     ignoredWordSet,
+    isFocused,
+    parseBodyRuns,
+    parsedLines,
+    spellcheckEnabled,
   ]);
-
-  // Clean up CSS custom highlight on unmount
-  useEffect(() => {
-    return () => {
-      const cssAny =
-        typeof CSS !== 'undefined'
-          ? (CSS as unknown as { highlights?: Map<string, unknown> })
-          : undefined;
-      cssAny?.highlights?.delete('neuron-spell');
-    };
-  }, []);
-
-  // Apply native CSS Custom Highlight API squiggles atomically with zero delete-before-set flicker
-  useLayoutEffect(() => {
-    const cssAny = typeof CSS !== 'undefined' ? (CSS as unknown as { highlights?: Map<string, unknown> }) : undefined;
-    const HighlightCtor = (globalThis as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
-    if (!cssAny?.highlights || !HighlightCtor) return;
-
-    if (!spellcheckEnabled || lineMisspellingsMap.size === 0) {
-      cssAny.highlights.delete('neuron-spell');
-      return;
-    }
-
-    const ranges: Range[] = [];
-    for (const [lineIdx, issues] of lineMisspellingsMap.entries()) {
-      const el = lineRefs.current.get(lineIdx);
-      if (!el) continue;
-      for (const issue of issues) {
-        const range = findVisibleTextRangeInDom(el, issue.start, issue.end);
-        if (range) ranges.push(range);
-      }
-    }
-
-    if (ranges.length > 0) {
-      cssAny.highlights.set('neuron-spell', new HighlightCtor(...ranges));
-    } else {
-      cssAny.highlights.delete('neuron-spell');
-    }
-  }, [spellcheckEnabled, lineMisspellingsMap, content, emojiVendor.id]);
 
   // Apply CSS Custom Highlight (`neuron-sel`) across lines during cross-line mouse drag selections
   useLayoutEffect(() => {
@@ -1054,8 +1530,8 @@ export function EditorCanvas({
       const el = lineRefs.current.get(i);
       const parsed = parsedLines[i];
       if (!el || !parsed) continue;
-      const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
-      const plainLen = runsToPlainText(inlineMarkdownToRuns(bodyMd)).length;
+      const { bodyMd } = splitParsedLineParts(parsed);
+      const plainLen = runsToPlainText(parseBodyRuns(bodyMd)).length;
       const bounds = getLineVisibleSliceBounds(i, plainLen, norm);
       if (!bounds || bounds.start >= bounds.end) continue;
       const range = findVisibleTextRangeInDom(el, bounds.start, bounds.end);
@@ -1071,7 +1547,7 @@ export function EditorCanvas({
     return () => {
       cssAny.highlights?.delete('neuron-sel');
     };
-  }, [multiSelection, parsedLines, content, emojiVendor.id]);
+  }, [multiSelection, parsedLines, content, emojiVendor.id, parseBodyRuns]);
 
   const computeToolbarPosForLineRange = useCallback(
     (startLine: number, endLine: number) => {
@@ -1128,7 +1604,7 @@ export function EditorCanvas({
           const lineIdx = parseInt(lineEl.getAttribute('data-line-editor') ?? '0', 10);
           const parsed = parsedLines[lineIdx];
           const plainLen = parsed
-            ? runsToPlainText(inlineMarkdownToRuns(parsed.raw.slice(parsed.bodyStart - parsed.start))).length
+            ? runsToPlainText(parseBodyRuns(splitParsedLineParts(parsed).bodyMd)).length
             : 0;
           const rect = lineEl.getBoundingClientRect();
           return clientX <= rect.left + 4 ? 0 : plainLen;
@@ -1216,7 +1692,7 @@ export function EditorCanvas({
       const targetRect = targetEl.getBoundingClientRect();
       const parsed = parsedLines[bestLineIdx];
       const plainLen = parsed
-        ? runsToPlainText(inlineMarkdownToRuns(parsed.raw.slice(parsed.bodyStart - parsed.start))).length
+        ? runsToPlainText(parseBodyRuns(splitParsedLineParts(parsed).bodyMd)).length
         : 0;
 
       if (clientX <= targetRect.left + 2) {
@@ -1264,7 +1740,6 @@ export function EditorCanvas({
     const fontSize = parseFloat(computed.fontSize) || 32;
     const lineHeight =
       parseFloat(computed.lineHeight) || fontSize * (dyslexicMode ? 1.6 : 1.34);
-    const crestHeight = Math.round(fontSize * 1.12);
 
     const sel = window.getSelection();
     const hasDomSelection =
@@ -1328,37 +1803,123 @@ export function EditorCanvas({
       }
     }
 
-    if (measuredEdge) {
-      const left = Math.max(-1, measuredEdge.left - containerRect.left - 1);
-      const vPad = Math.max(0, (measuredEdge.height - crestHeight) / 2);
-      const top = Math.max(0, measuredEdge.top - containerRect.top + vPad);
-      setCaretCoords({ left, top, height: crestHeight, lineHeight });
-    } else {
-      const left = Math.max(-1, elRect.left - containerRect.left - 1);
-      const vPad = Math.max(0, (lineHeight - crestHeight) / 2);
-      const top = Math.max(0, elRect.top - containerRect.top + vPad);
-      setCaretCoords({ left, top, height: crestHeight, lineHeight });
-    }
+    const fontWeight = computed.fontWeight || '400';
+    const lineLeft = Math.max(0, elRect.left - containerRect.left);
+    const activeParsed = parsedLines[activeLineIndex];
+    const activeBodyMd = activeParsed ? splitParsedLineParts(activeParsed).bodyMd : '';
+    const linePlainLength = runsToPlainText(parseBodyRuns(activeBodyMd)).length;
+    const activeAlign = activeParsed?.align ?? 'left';
+    const fallbackTextLeft =
+      activeAlign === 'center'
+        ? lineLeft + elRect.width / 2
+        : activeAlign === 'right'
+          ? lineLeft + elRect.width
+          : lineLeft;
+
+    const textLeft = measuredEdge
+      ? Math.max(0, measuredEdge.left - containerRect.left)
+      : fallbackTextLeft;
+    const textTop = measuredEdge
+      ? Math.max(0, measuredEdge.top - containerRect.top)
+      : Math.max(0, elRect.top - containerRect.top);
+    const edgeHeight = measuredEdge
+      ? measuredEdge.height || lineHeight
+      : lineHeight;
+
+    const crest = computeCrestGeometry({
+      fontSizePx: fontSize,
+      lineHeightPx: lineHeight,
+      edgeHeightPx: edgeHeight,
+      textLeft,
+      textTop,
+      lineLeft,
+      containerWidth: containerRect.width,
+      uiSize,
+      dyslexicMode,
+      caretIndex,
+      linePlainLength,
+    });
+
+    setCaretCoords((prev) =>
+      prev.left === crest.left &&
+      prev.top === crest.top &&
+      prev.height === crest.height &&
+      prev.crestWidth === crest.width &&
+      prev.lineHeight === lineHeight &&
+      prev.textLeft === textLeft &&
+      prev.textTop === textTop &&
+      prev.edgeHeight === edgeHeight &&
+      prev.fontSizePx === fontSize &&
+      prev.fontWeight === fontWeight
+        ? prev
+        : {
+            left: crest.left,
+            top: crest.top,
+            height: crest.height,
+            crestWidth: crest.width,
+            lineHeight,
+            textLeft,
+            textTop,
+            edgeHeight,
+            fontSizePx: fontSize,
+            fontWeight,
+          },
+    );
   }, [
     activeLineIndex,
     caretIndex,
     dyslexicMode,
+    font,
     isAllSelected,
     lineSpacing,
     multiSelection,
+    parsedLines,
+    textSize,
     textWidth,
+    uiSize,
   ]);
 
   useLayoutEffect(() => {
-    if (isFocused) {
-      measureActiveCaretAndSelection();
-    }
+    measureActiveCaretAndSelection();
   }, [
     isFocused,
+    isEditorActive,
     activeLineIndex,
     caretIndex,
     selectionRange.start,
     selectionRange.end,
+    uiSize,
+    textSize,
+    font,
+    lineSpacing,
+    textWidth,
+    dyslexicMode,
+    measureActiveCaretAndSelection,
+  ]);
+
+  // Re-measure on the next animation frame & after webfont settlement whenever size, font, or view changes
+  useEffect(() => {
+    let cancelled = false;
+    const rafId = window.requestAnimationFrame(() => {
+      if (!cancelled) measureActiveCaretAndSelection();
+    });
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) measureActiveCaretAndSelection();
+      });
+    }
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    uiSize,
+    textSize,
+    font,
+    lineSpacing,
+    textWidth,
+    dyslexicMode,
+    isEditorActive,
     measureActiveCaretAndSelection,
   ]);
 
@@ -1397,6 +1958,25 @@ export function EditorCanvas({
     measureActiveCaretAndSelection();
   }, [content, activeLineIndex, caretIndex, selectionSyncNonce, measureActiveCaretAndSelection]);
 
+  // Synchronously focus the first cell of a newly triggered (B) box right on commit
+  useLayoutEffect(() => {
+    const startLine = pendingBoxFocusStartLineRef.current;
+    if (startLine === null) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const exactTarget = container.querySelector<HTMLElement>(
+      `[data-testid="table-box-box-${startLine}"] [data-testid="box-cell-0-0"]`,
+    );
+    const fallbackTarget = container.querySelector<HTMLElement>(
+      '[data-testid="box-cell-0-0"]',
+    );
+    const target = exactTarget ?? fallbackTarget;
+    if (target) {
+      pendingBoxFocusStartLineRef.current = null;
+      target.focus({ preventScroll: true });
+    }
+  }, [blocks]);
+
   const prevImageCountsRef = useRef<Map<string, number> | null>(null);
   const prevImageNoteIdRef = useRef<string>(noteId);
   const justFinishedCrossDragRef = useRef<number>(0);
@@ -1406,10 +1986,20 @@ export function EditorCanvas({
     pendingLocalEchoesRef.current.clear();
     setCollapsedHeaders(new Set());
     setSpellPopover(null);
+    setIgnoredIssueIds([]);
+    setDismissedHashTagStart(null);
+    setDismissedLatexCmdStart(null);
+    setLatexComposer(null);
+    setDividerPopover(null);
     setToolbarPos(null);
+    if (lintIdleTimerRef.current !== null) {
+      window.clearTimeout(lintIdleTimerRef.current);
+      lintIdleTimerRef.current = null;
+    }
     setActiveTypingCaret(null);
     setIsAllSelected(false);
     setMultiSelection(null);
+    updatePendingTypingStyle(null);
     mouseDragRef.current = null;
     const lines = parseMarkdownLines(content);
     const allBlocks = parseDocumentBlocks(content);
@@ -1426,9 +2016,11 @@ export function EditorCanvas({
       .find((b): b is Extract<DocumentBlock, { type: 'line' }> => b.type === 'line');
     const targetIdx = lastLineBlock?.lineIndex ?? 0;
     const parsed = lines[targetIdx];
-    const bodyText = parsed ? parsed.raw.slice(parsed.bodyStart - parsed.start) : '';
-    const visLen = runsToPlainText(inlineMarkdownToRuns(bodyText)).length;
-    focusLineAt(targetIdx, visLen, visLen);
+    const bodyText = parsed ? splitParsedLineParts(parsed).bodyMd : '';
+    const visLen = runsToPlainText(parseBodyRuns(bodyText)).length;
+    if (!readOnly) {
+      focusLineAt(targetIdx, visLen, visLen);
+    }
     // Intentionally scoped to noteId changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noteId]);
@@ -1548,6 +2140,87 @@ export function EditorCanvas({
     window.addEventListener('pointerdown', handlePointerDown);
     return () => window.removeEventListener('pointerdown', handlePointerDown);
   }, [spellPopover]);
+
+  // Dismiss latex composer on outside click
+  useEffect(() => {
+    if (!latexComposer) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (latexPopoverRef.current?.contains(target)) return;
+      setLatexComposer(null);
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    return () => window.removeEventListener('pointerdown', handlePointerDown);
+  }, [latexComposer]);
+
+  // Dismiss divider style popover on outside click, Escape, or if target line ceased to be a divider
+  useEffect(() => {
+    if (!dividerPopover) return;
+    const targetLine = parsedLines[dividerPopover.lineIndex];
+    if (!targetLine || targetLine.kind !== 'divider') {
+      setDividerPopover(null);
+      return;
+    }
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (target && dividerPopoverRef.current?.contains(target)) return;
+      if (target?.closest?.('[data-divider-trigger]')) return;
+      setDividerPopover(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setDividerPopover(null);
+      }
+    };
+    const syncPosition = () => {
+      const trigger = document.querySelector<HTMLElement>(
+        `[data-divider-trigger="${dividerPopover.lineIndex}"]`,
+      );
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const approxWidth = Math.min(340, Math.max(240, window.innerWidth - 24));
+      const centerX = rect.left + rect.width / 2;
+      const minLeft = 12;
+      const maxLeft = Math.max(minLeft, window.innerWidth - approxWidth - 12);
+      const nextLeft = Math.min(Math.max(minLeft, centerX - approxWidth / 2), maxLeft);
+      const placeBelow = rect.top < 168;
+      const nextTop = placeBelow
+        ? Math.min(window.innerHeight - 168, rect.bottom + 10)
+        : undefined;
+      const nextBottom = !placeBelow
+        ? Math.max(12, window.innerHeight - rect.top + 10)
+        : undefined;
+      setDividerPopover((prev) => {
+        if (!prev || prev.lineIndex !== dividerPopover.lineIndex) return prev;
+        const nextPlacement = placeBelow ? 'below' : 'above';
+        if (
+          prev.left === nextLeft &&
+          prev.placement === nextPlacement &&
+          prev.top === nextTop &&
+          prev.bottom === nextBottom
+        ) {
+          return prev;
+        }
+        return {
+          lineIndex: prev.lineIndex,
+          left: nextLeft,
+          placement: nextPlacement,
+          ...(placeBelow ? { top: nextTop } : { bottom: nextBottom }),
+        };
+      });
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', syncPosition);
+    window.addEventListener('scroll', syncPosition, true);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', syncPosition);
+      window.removeEventListener('scroll', syncPosition, true);
+    };
+  }, [dividerPopover, parsedLines]);
 
   const selectAllDocumentLines = useCallback(() => {
     const container = containerRef.current;
@@ -1716,6 +2389,7 @@ export function EditorCanvas({
 
   const markTypingPulse = useCallback(() => {
     setIsTyping(true);
+    setCrestPulseNonce((n) => n + 1);
     if (typingTimerRef.current !== null) {
       window.clearTimeout(typingTimerRef.current);
     }
@@ -1724,9 +2398,28 @@ export function EditorCanvas({
     }, 520);
   }, []);
 
+  const scheduleLintIdleReveal = useCallback(() => {
+    if (lintIdleTimerRef.current !== null) {
+      window.clearTimeout(lintIdleTimerRef.current);
+    }
+    lintIdleTimerRef.current = window.setTimeout(() => {
+      lintIdleTimerRef.current = null;
+      setActiveTypingCaret(null);
+    }, 640);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (lintIdleTimerRef.current !== null) {
+        window.clearTimeout(lintIdleTimerRef.current);
+      }
+    };
+  }, []);
+
   // Cross-line mouse drag selection handlers (both upward and downward dragging across lines)
   const handleLineMouseDown = useCallback(
     (lineIndex: number, e: React.MouseEvent<HTMLDivElement>) => {
+      if (readOnly) return;
       if (e.button !== 0) return;
       pendingSelectionRef.current = null;
       setIsAllSelected(false);
@@ -1752,7 +2445,7 @@ export function EditorCanvas({
       const resolved = resolveLineAndOffsetFromPoint(e.clientX, e.clientY);
       const parsed = parsedLines[lineIndex];
       const fallbackLen = parsed
-        ? runsToPlainText(inlineMarkdownToRuns(parsed.raw.slice(parsed.bodyStart - parsed.start))).length
+        ? runsToPlainText(parseBodyRuns(splitParsedLineParts(parsed).bodyMd)).length
         : 0;
       const anchorOffset =
         resolved && resolved.lineIndex === lineIndex ? resolved.offset : fallbackLen;
@@ -1768,7 +2461,9 @@ export function EditorCanvas({
       caretIndex,
       computeToolbarPosForLineRange,
       isFocused,
+      parseBodyRuns,
       parsedLines,
+      readOnly,
       resolveLineAndOffsetFromPoint,
     ],
   );
@@ -1882,7 +2577,7 @@ export function EditorCanvas({
 
       const parsed = nextParsedLines[diffLine];
       const plain = parsed
-        ? runsToPlainText(inlineMarkdownToRuns(parsed.raw.slice(parsed.bodyStart - parsed.start)))
+        ? runsToPlainText(parseBodyRuns(splitParsedLineParts(parsed).bodyMd))
         : '';
       setIsAllSelected(false);
       setMultiSelection(null);
@@ -1891,12 +2586,13 @@ export function EditorCanvas({
       setActiveTypingCaret(null);
       focusLineAt(diffLine, plain.length, plain.length);
     },
-    [focusLineAt],
+    [focusLineAt, parseBodyRuns],
   );
 
   const performUndo = useCallback(() => {
-    if (!onUndo) return false;
+    if (readOnly || !onUndo) return false;
     pendingLocalEchoesRef.current.clear();
+    updatePendingTypingStyle(null);
     const prevText = content;
     const nextText = onUndo();
     if (nextText === null) return false;
@@ -1904,11 +2600,12 @@ export function EditorCanvas({
     markTypingPulse();
     restoreCaretAfterHistory(prevText, nextText);
     return true;
-  }, [content, markTypingPulse, onUndo, restoreCaretAfterHistory, sound, soundVolume]);
+  }, [content, markTypingPulse, onUndo, readOnly, restoreCaretAfterHistory, sound, soundVolume, updatePendingTypingStyle]);
 
   const performRedo = useCallback(() => {
-    if (!onRedo) return false;
+    if (readOnly || !onRedo) return false;
     pendingLocalEchoesRef.current.clear();
+    updatePendingTypingStyle(null);
     const prevText = content;
     const nextText = onRedo();
     if (nextText === null) return false;
@@ -1916,10 +2613,11 @@ export function EditorCanvas({
     markTypingPulse();
     restoreCaretAfterHistory(prevText, nextText);
     return true;
-  }, [content, markTypingPulse, onRedo, restoreCaretAfterHistory, sound, soundVolume]);
+  }, [content, markTypingPulse, onRedo, readOnly, restoreCaretAfterHistory, sound, soundVolume, updatePendingTypingStyle]);
 
   // Capture Ctrl+Z / Cmd+Z (Undo) and Ctrl+Shift+Z / Ctrl+Y (Redo) anywhere inside the editor
   useEffect(() => {
+    if (readOnly) return;
     const onUndoRedoKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       const lower = e.key.toLowerCase();
@@ -1928,7 +2626,8 @@ export function EditorCanvas({
       if (
         target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') &&
-        !containerRef.current?.contains(target)
+        (!containerRef.current?.contains(target) ||
+          target.hasAttribute('data-composer-input'))
       ) {
         return;
       }
@@ -1944,7 +2643,7 @@ export function EditorCanvas({
     };
     window.addEventListener('keydown', onUndoRedoKeyDown, true);
     return () => window.removeEventListener('keydown', onUndoRedoKeyDown, true);
-  }, [performRedo, performUndo]);
+  }, [performRedo, performUndo, readOnly]);
 
   const replaceLineInContent = useCallback(
     (lineIndex: number, nextRawLine: string) => {
@@ -1963,8 +2662,8 @@ export function EditorCanvas({
       if (bodyOffset <= 0) {
         return parsed.start;
       }
-      const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
-      const runs = inlineMarkdownToRuns(bodyMd);
+      const { bodyMd } = splitParsedLineParts(parsed);
+      const runs = parseBodyRuns(bodyMd);
       const plainLen = runsToPlainText(runs).length;
       if (bodyOffset >= plainLen) {
         return Math.min(content.length, parsed.end);
@@ -1973,7 +2672,7 @@ export function EditorCanvas({
       const mdBefore = runsToInlineMarkdown(out.slice(0, index));
       return Math.min(content.length, parsed.end, parsed.bodyStart + mdBefore.length);
     },
-    [content.length, parsedLines],
+    [content.length, parseBodyRuns, parsedLines],
   );
 
   const getSafeImageInsertOffset = useCallback((): number => {
@@ -1998,8 +2697,47 @@ export function EditorCanvas({
     return toGlobalOffset(activeLineIndex, caretIndex);
   }, [activeLineIndex, blocks, caretIndex, toGlobalOffset]);
 
+  const getPopoverCoordsForLineOffset = useCallback(
+    (lineIndex: number, offset: number, boxWidth: number) => {
+      const container = containerRef.current;
+      if (!container) {
+        return { top: caretCoords.top + caretCoords.lineHeight + 8, left: 0 };
+      }
+      const containerRect = container.getBoundingClientRect();
+      const lineEl = lineRefs.current.get(lineIndex);
+      let top = caretCoords.top + caretCoords.lineHeight + 8;
+      let left = Math.max(0, Math.min(caretCoords.left, Math.max(0, containerRect.width - boxWidth)));
+      if (lineEl) {
+        const range = findVisibleTextRangeInDom(lineEl, offset, offset);
+        const edge = range ? measureCollapsedCaretRectInLine(lineEl, range) : null;
+        if (edge) {
+          top = edge.top - containerRect.top + edge.height + 10;
+          left = Math.max(
+            0,
+            Math.min(
+              edge.left - containerRect.left,
+              Math.max(0, containerRect.width - boxWidth),
+            ),
+          );
+        } else {
+          const lineRect = lineEl.getBoundingClientRect();
+          top = lineRect.bottom - containerRect.top + 8;
+          left = Math.max(
+            0,
+            Math.min(
+              lineRect.left - containerRect.left,
+              Math.max(0, containerRect.width - boxWidth),
+            ),
+          );
+        }
+      }
+      return { top, left };
+    },
+    [caretCoords.left, caretCoords.lineHeight, caretCoords.top],
+  );
+
   const openPopoverForIssue = useCallback(
-    (lineIndex: number, issue: SpellIssue) => {
+    (lineIndex: number, issue: NeuronLintIssue) => {
       const container = containerRef.current;
       const lineEl = lineRefs.current.get(lineIndex);
       if (!container) return;
@@ -2016,51 +2754,82 @@ export function EditorCanvas({
               0,
               Math.min(
                 wordRect.left - containerRect.left,
-                Math.max(0, containerRect.width - 248),
+                Math.max(0, containerRect.width - 288),
               ),
             );
           }
         }
       }
-      const suggestions = getSpellingSuggestions(
-        issue.word,
-        customWordSet,
-        5,
-      );
-      setSpellPopover({ lineIndex, issue, suggestions, top, left });
+      setSpellPopover({ lineIndex, issue, top, left });
     },
     [
       caretCoords.left,
       caretCoords.lineHeight,
       caretCoords.top,
-      customWordSet,
     ],
   );
 
   // Core WYSIWYG DOM input handler
   const handleDomInput = useCallback(
     (lineIndex: number, el: HTMLDivElement) => {
+      if (readOnly) return;
       pendingSelectionRef.current = null;
       const parsed = parsedLines[lineIndex];
       if (!parsed) return;
-      const prefix = parsed.raw.slice(0, parsed.bodyStart - parsed.start);
+      const { prefix: rawPrefix, bodyMd: prevBodyMd, suffix } =
+        splitParsedLineParts(parsed);
       const visSel = getVisibleSelectionOffsets(el) ?? { start: 0, end: 0 };
-      const rawRuns = domToRuns(el as unknown as DomNodeLike);
-      const expanded = expandPlainRunsInlineShortcuts(rawRuns, visSel.end);
+      let rawRuns = domToRuns(el as unknown as DomNodeLike);
+      const activePending = pendingTypingStyleRef.current;
+      let appliedPendingStyle = false;
+      let preferOutsideAfterPending = false;
+      if (activePending && activePending.lineIndex === lineIndex && visSel.start === visSel.end) {
+        if (visSel.end > activePending.offset) {
+          rawRuns = applyExplicitStyleToRange(
+            rawRuns,
+            activePending.offset,
+            visSel.end,
+            activePending.style,
+          );
+          appliedPendingStyle = true;
+          preferOutsideAfterPending = !hasAnyActiveTypingMark(activePending.style);
+          updatePendingTypingStyle({
+            lineIndex,
+            offset: visSel.end,
+            style: activePending.style,
+          });
+        } else if (visSel.end < activePending.offset) {
+          updatePendingTypingStyle({
+            lineIndex,
+            offset: visSel.end,
+            style: activePending.style,
+          });
+        }
+      }
+      const expanded = expandPlainRunsInlineShortcuts(rawRuns, visSel.end, {
+        latexEnabled,
+      });
+      if (expanded.changed) {
+        updatePendingTypingStyle(null);
+      }
       const runsToSave = expanded.runs;
       const finalCaret = expanded.visibleCaretOffset;
       const nextBodyPlain = runsToPlainText(runsToSave);
       const nextBodyMd = runsToInlineMarkdown(runsToSave);
-      const combinedRaw = prefix + nextBodyMd;
+      const prefix =
+        parsed.kind === 'divider' && nextBodyMd.length > 0
+          ? (parsed.dividerBase ?? '--')
+          : rawPrefix;
+      const combinedRaw = prefix + nextBodyMd + suffix;
 
-      // 1. Live trigger: `(H)` anywhere on a line inserts a 2x2 box
+      // 1. Live trigger: `(B)` anywhere on a line inserts a 2x2 box
       const boxTriggerMatch = boxShortcutEnabled
-        ? nextBodyPlain.match(/^(.*?)\(H\)\s*$/)
+        ? nextBodyPlain.match(/^(.*?)\(B\)\s*$/)
         : null;
       if (boxTriggerMatch) {
         const beforeCount = boxTriggerMatch[1].trimEnd().length;
         const beforeRuns = beforeCount > 0 ? splitRunsAt(runsToSave, beforeCount).out : [];
-        // Keep only runs before (H) cleanly
+        // Keep only runs before (B) cleanly
         let taken = 0;
         const keptBefore: StyledRun[] = [];
         for (const r of beforeRuns) {
@@ -2075,13 +2844,16 @@ export function EditorCanvas({
         const boxMd = serializeBoxRows(createDefaultBoxRows(2, 2));
         const rawLines = content.split('\n');
         const boxLineCount = boxMd.split('\n').length;
+        const boxStartLineIndex = lineIndex + (beforeLine.trim() ? 1 : 0);
         const replacement = beforeLine.trim()
-          ? `${beforeLine}\n${boxMd}\n`
+          ? `${beforeLine}${suffix}\n${boxMd}\n`
           : `${boxMd}\n`;
         const insertedLines = replacement.split('\n');
         rawLines.splice(lineIndex, 1, ...insertedLines);
+        pendingSelectionRef.current = null;
+        pendingBoxFocusStartLineRef.current = boxStartLineIndex;
         onChange(renumberOrderedLists(rawLines.join('\n')), { discrete: true });
-        const afterBoxLine = lineIndex + (beforeLine.trim() ? 1 : 0) + boxLineCount;
+        const afterBoxLine = boxStartLineIndex + boxLineCount;
         setActiveLineIndex(afterBoxLine);
         setCaretIndex(0);
         setSelectionRange({ start: 0, end: 0 });
@@ -2089,16 +2861,10 @@ export function EditorCanvas({
         setToolbarPos(null);
         playTypingSound(sound, 'enter', soundVolume);
         markTypingPulse();
-        window.requestAnimationFrame(() => {
-          const boxTarget = containerRef.current?.querySelector<HTMLTextAreaElement>(
-            '[data-testid="box-cell-0-0"]',
-          );
-          boxTarget?.focus();
-        });
         return;
       }
 
-      // 1b. Live trigger: `(P)` anywhere on a line inserts a 32x32 or 64x64 pixel canvas
+      // 1b. Live trigger: `(P)` anywhere on a line inserts a 16x16, 32x32, or 64x64 pixel canvas
       const pixelTriggerMatch = pixelShortcutEnabled
         ? nextBodyPlain.match(/^(.*?)\(P\)\s*$/)
         : null;
@@ -2120,7 +2886,7 @@ export function EditorCanvas({
         const rawLines = content.split('\n');
         const pixelLineCount = pixelMd.split('\n').length;
         const replacement = beforeLine.trim()
-          ? `${beforeLine}\n${pixelMd}\n`
+          ? `${beforeLine}${suffix}\n${pixelMd}\n`
           : `${pixelMd}\n`;
         const insertedLines = replacement.split('\n');
         rawLines.splice(lineIndex, 1, ...insertedLines);
@@ -2143,9 +2909,12 @@ export function EditorCanvas({
         const keepLen = imgCmdMatch[1].length;
         const { index, out } = splitRunsAt(runsToSave, keepLen);
         const cleanedMd = runsToInlineMarkdown(out.slice(0, index));
-        onChange(renumberOrderedLists(replaceLineInContent(lineIndex, prefix + cleanedMd)), {
-          discrete: true,
-        });
+        onChange(
+          renumberOrderedLists(replaceLineInContent(lineIndex, prefix + cleanedMd + suffix)),
+          {
+            discrete: true,
+          },
+        );
         focusLineAt(lineIndex, keepLen, keepLen);
         hiddenImageInputRef.current?.click();
         return;
@@ -2158,9 +2927,13 @@ export function EditorCanvas({
         rawLines.splice(lineIndex, 1, ...inserted);
         onChange(renumberOrderedLists(rawLines.join('\n')), { discrete: true });
         const targetLine = lineIndex + inserted.length - 1;
-        const lastVisLen = runsToPlainText(
-          inlineMarkdownToRuns(inserted[inserted.length - 1]),
-        ).length;
+        const lastInsertedParsed = parseMarkdownLines(
+          inserted[inserted.length - 1] ?? '',
+        )[0];
+        const lastBody = lastInsertedParsed
+          ? splitParsedLineParts(lastInsertedParsed).bodyMd
+          : '';
+        const lastVisLen = runsToPlainText(parseBodyRuns(lastBody)).length;
         focusLineAt(targetLine, lastVisLen, lastVisLen);
         markTypingPulse();
         return;
@@ -2176,12 +2949,30 @@ export function EditorCanvas({
       markTypingPulse();
 
       if (nextParsedSingle && nextParsedSingle.kind !== oldKind) {
+        if (nextParsedSingle.kind === 'divider') {
+          const rawLines = nextText.split('\n');
+          const nextLineRaw = rawLines[lineIndex + 1];
+          const nextLineIsBlankWritable =
+            nextLineRaw !== undefined &&
+            nextLineRaw.trim() === '' &&
+            parseMarkdownLines(nextLineRaw)[0]?.kind !== 'divider';
+          if (!nextLineIsBlankWritable) {
+            rawLines.splice(lineIndex + 1, 0, '');
+          }
+          const finalText = renumberOrderedLists(rawLines.join('\n'));
+          onChange(finalText, { discrete: true });
+          setActiveTypingCaret(null);
+          updatePendingTypingStyle(null);
+          setActiveLineIndex(lineIndex + 1);
+          setCaretIndex(0);
+          setSelectionRange({ start: 0, end: 0 });
+          focusLineAt(lineIndex + 1, 0, 0);
+          return;
+        }
         const updatedParsed = parseMarkdownLines(nextText)[lineIndex] ?? nextParsedSingle;
-        const convertedBody = updatedParsed.raw.slice(
-          updatedParsed.bodyStart - updatedParsed.start,
-        );
+        const convertedBody = splitParsedLineParts(updatedParsed).bodyMd;
         const convertedPlainLen = runsToPlainText(
-          inlineMarkdownToRuns(convertedBody),
+          parseBodyRuns(convertedBody),
         ).length;
         onChange(nextText, { discrete: true });
         setActiveTypingCaret(null);
@@ -2189,35 +2980,100 @@ export function EditorCanvas({
         return;
       }
 
-      // 4b. Offline autocorrect when a user finishes typing a word with a delimiter (` `, `.`, `,`, `!`, `?`, `;`, `:`)
-      const isForwardInsertion =
-        nextBodyPlain.length > runsToPlainText(inlineMarkdownToRuns(parsed.raw.slice(parsed.bodyStart - parsed.start))).length;
+      const prevLinePlain = runsToPlainText(parseBodyRuns(prevBodyMd));
+      const isForwardInsertion = nextBodyPlain.length > prevLinePlain.length;
+
+      // 4a. Auto-convert simple fractions (e.g. `2/4 `) into rendered LaTeX fractions
       if (
-        autocorrectEnabled &&
+        latexEnabled &&
         isForwardInsertion &&
         visSel.start === visSel.end &&
         finalCaret >= 4
       ) {
         const beforeCaret = nextBodyPlain.slice(0, finalCaret);
+        const fracMatch = detectAutoFractionAtCaret(beforeCaret);
+        if (fracMatch) {
+          let curOffset = 0;
+          let insideSpecial = false;
+          for (const r of runsToSave) {
+            const end = curOffset + r.text.length;
+            if ((r.code || r.tag || r.latex) && fracMatch.start < end && fracMatch.end > curOffset) {
+              insideSpecial = true;
+              break;
+            }
+            curOffset = end;
+          }
+          if (!insideSpecial) {
+            const firstSplit = splitRunsAt(runsToSave, fracMatch.start);
+            const secondSplit = splitRunsAt(
+              firstSplit.out,
+              fracMatch.end + fracMatch.delimiter.length,
+            );
+            const beforeRuns = secondSplit.out.slice(0, firstSplit.index);
+            const afterRuns = secondSplit.out.slice(secondSplit.index);
+            const fracRun: StyledRun = { text: fracMatch.tex, latex: true };
+            const delimRun: StyledRun = { text: fracMatch.delimiter };
+            const nextRuns = [...beforeRuns, fracRun, delimRun, ...afterRuns];
+            const nextCaret =
+              fracMatch.start + fracMatch.tex.length + fracMatch.delimiter.length;
+            const nextDoc = renumberOrderedLists(
+              replaceLineInContent(
+                lineIndex,
+                prefix + runsToInlineMarkdown(nextRuns) + suffix,
+              ),
+            );
+            pendingLocalEchoesRef.current.delete(lineIndex);
+            pendingSelectionRef.current = {
+              lineIndex,
+              start: nextCaret,
+              end: nextCaret,
+              preferOutsideInlineEnd: true,
+            };
+            setActiveTypingCaret(null);
+            setCaretIndex(nextCaret);
+            setSelectionRange({ start: nextCaret, end: nextCaret });
+            onChange(nextDoc, { discrete: true });
+            playTypingSound(sound, 'space', soundVolume);
+            markTypingPulse();
+            return;
+          }
+        }
+      }
+
+      // 4b. Offline autocorrect when a user finishes typing a word with a delimiter (` `, `.`, `,`, `!`, `?`, `;`, `:`)
+      if (
+        autocorrectEnabled &&
+        isForwardInsertion &&
+        visSel.start === visSel.end &&
+        finalCaret >= 2
+      ) {
+        const beforeCaret = nextBodyPlain.slice(0, finalCaret);
         const wordMatch = beforeCaret.match(
-          /(?:^|[^A-Za-z'’])([A-Za-z'’]{3,28})([ \u00A0.,!?;:])$/,
+          /(?:^|[^A-Za-z'’])([A-Za-z'’]{1,28})([ \u00A0.,!?;:])$/,
         );
         if (wordMatch) {
           const word = wordMatch[1];
+          const delim = wordMatch[2];
           const wordEnd = finalCaret - 1;
           const wordStart = wordEnd - word.length;
-          // Skip autocorrect inside inline code runs
+          const charBeforeWord = wordStart > 0 ? beforeCaret[wordStart - 1] : '';
+          // Protect abbreviations/paths like `e.g.`, `a.i.`, or Roman numeral `i.` at line start
+          const skipSingleI =
+            word === 'i' &&
+            ((wordStart === 0 && delim === '.') ||
+              (charBeforeWord !== '' && /[.\/\\@]/.test(charBeforeWord)));
+          // Skip autocorrect inside inline code, tag, or LaTeX runs
           let curOffset = 0;
           let insideCode = false;
           for (const r of runsToSave) {
             const end = curOffset + r.text.length;
-            if (r.code && wordStart < end && wordEnd > curOffset) {
+            if ((r.code || r.tag || r.latex) && wordStart < end && wordEnd > curOffset) {
               insideCode = true;
               break;
             }
             curOffset = end;
           }
-          if (!insideCode) {
+          if (!insideCode && !skipSingleI) {
             const replacement = getAutocorrectReplacement(
               word,
               customWordSet,
@@ -2234,7 +3090,7 @@ export function EditorCanvas({
               const correctedDoc = renumberOrderedLists(
                 replaceLineInContent(
                   lineIndex,
-                  prefix + runsToInlineMarkdown(correctedRuns),
+                  prefix + runsToInlineMarkdown(correctedRuns) + suffix,
                 ),
               );
               pendingLocalEchoesRef.current.delete(lineIndex);
@@ -2256,19 +3112,20 @@ export function EditorCanvas({
       // 5. Avoid redundant no-op echoes (e.g. trailing input after compositionend)
       if (nextText === content && nextParsedSingle?.kind === oldKind && !expanded.changed) {
         setActiveTypingCaret({ lineIndex, offset: finalCaret });
+        scheduleLintIdleReveal();
         setCaretIndex(finalCaret);
         setSelectionRange({ start: finalCaret, end: finalCaret });
         return;
       }
 
-      // 6. If inline shortcut like *word* or **word** expanded, queue DOM sync + adjusted caret outside tag
-      if (expanded.changed) {
+      // 6. If inline shortcut like *word* or **word** expanded, or pending typing style applied, queue DOM sync
+      if (expanded.changed || appliedPendingStyle) {
         pendingLocalEchoesRef.current.delete(lineIndex);
         pendingSelectionRef.current = {
           lineIndex,
           start: finalCaret,
           end: finalCaret,
-          preferOutsideInlineEnd: true,
+          preferOutsideInlineEnd: expanded.changed || preferOutsideAfterPending,
         };
       } else {
         const q = pendingLocalEchoesRef.current.get(lineIndex) ?? [];
@@ -2278,6 +3135,7 @@ export function EditorCanvas({
       }
 
       setActiveTypingCaret({ lineIndex, offset: finalCaret });
+      scheduleLintIdleReveal();
       setCaretIndex(finalCaret);
       setSelectionRange({ start: finalCaret, end: finalCaret });
       onChange(
@@ -2290,40 +3148,62 @@ export function EditorCanvas({
     [
       autocorrectEnabled,
       boxShortcutEnabled,
+      caretCoords.fontSizePx,
       content,
       customWordSet,
       focusLineAt,
       ignoredWordSet,
+      latexEnabled,
       markTypingPulse,
       onChange,
+      parseBodyRuns,
       parsedLines,
       pixelCanvasSize,
       pixelShortcutEnabled,
+      readOnly,
       replaceLineInContent,
+      scheduleLintIdleReveal,
       sound,
       soundVolume,
+      updatePendingTypingStyle,
     ],
   );
 
-  // Detect `:emoji` shortcode query on active line using visible plain text
+  // Detect `:emoji`, `/latex`, and `#tag` inline queries on active line using visible plain text
   const activeParsedLine = parsedLines[activeLineIndex];
   const activeBodyText = activeParsedLine
-    ? activeParsedLine.raw.slice(activeParsedLine.bodyStart - activeParsedLine.start)
+    ? splitParsedLineParts(activeParsedLine).bodyMd
     : '';
   const activeRuns = useMemo(
-    () => inlineMarkdownToRuns(activeBodyText),
-    [activeBodyText],
+    () => parseBodyRuns(activeBodyText),
+    [activeBodyText, parseBodyRuns],
   );
   const activePlainText = useMemo(
     () => runsToPlainText(activeRuns),
     [activeRuns],
   );
 
+  const isOffsetInsideSpecialRun = useCallback(
+    (offset: number): boolean => {
+      let cursor = 0;
+      for (const r of activeRuns) {
+        const end = cursor + r.text.length;
+        if ((r.code || r.tag || r.latex) && offset > cursor && offset <= end) {
+          return true;
+        }
+        cursor = end;
+      }
+      return false;
+    },
+    [activeRuns],
+  );
+
   const activeEmojiMatch = useMemo(() => {
-    if (!isFocused || selectionRange.start !== selectionRange.end || spellPopover) {
+    if (!isFocused || selectionRange.start !== selectionRange.end || spellPopover || latexComposer) {
       return null;
     }
     const clamped = Math.min(caretIndex, activePlainText.length);
+    if (isOffsetInsideSpecialRun(clamped)) return null;
     const before = activePlainText.slice(0, clamped);
     const m = findEmojiShortcodeMatch(before);
     if (!m) return null;
@@ -2336,14 +3216,124 @@ export function EditorCanvas({
     selectionRange.start,
     selectionRange.end,
     spellPopover,
+    latexComposer,
     caretIndex,
     activePlainText,
+    isOffsetInsideSpecialRun,
     dismissedEmojiStart,
+  ]);
+
+  const activeLatexCmdMatch = useMemo(() => {
+    if (
+      !latexEnabled ||
+      !isFocused ||
+      selectionRange.start !== selectionRange.end ||
+      spellPopover ||
+      latexComposer ||
+      activeEmojiMatch
+    ) {
+      return null;
+    }
+    const clamped = Math.min(caretIndex, activePlainText.length);
+    if (isOffsetInsideSpecialRun(clamped)) return null;
+    const before = activePlainText.slice(0, clamped);
+    const m = findLatexCommandMatch(before);
+    if (!m) return null;
+    if (dismissedLatexCmdStart === m.start) return null;
+    const items = searchLatexCommands(m.query, 8);
+    if (items.length === 0) return null;
+    return { start: m.start, end: clamped, prefix: m.prefix, query: m.query, items };
+  }, [
+    latexEnabled,
+    isFocused,
+    selectionRange.start,
+    selectionRange.end,
+    spellPopover,
+    latexComposer,
+    activeEmojiMatch,
+    caretIndex,
+    activePlainText,
+    isOffsetInsideSpecialRun,
+    dismissedLatexCmdStart,
+  ]);
+
+  const activeHashTagMatch = useMemo(() => {
+    if (
+      !isFocused ||
+      selectionRange.start !== selectionRange.end ||
+      spellPopover ||
+      latexComposer ||
+      activeEmojiMatch ||
+      activeLatexCmdMatch
+    ) {
+      return null;
+    }
+    const clamped = Math.min(caretIndex, activePlainText.length);
+    if (isOffsetInsideSpecialRun(clamped)) return null;
+    const before = activePlainText.slice(0, clamped);
+    const m = findInlineHashTagMatch(before);
+    if (!m) return null;
+    if (dismissedHashTagStart === m.hashStart) return null;
+
+    const scrubbedActiveLine =
+      activePlainText.slice(0, m.hashStart) + ' ' + activePlainText.slice(clamped);
+    const rawLines = content.split(/\r?\n/);
+    if (activeLineIndex >= 0 && activeLineIndex < rawLines.length) {
+      rawLines[activeLineIndex] = scrubbedActiveLine;
+    }
+    const sameNoteTags = extractTagsFromContent(rawLines.join('\n'));
+    for (const r of activeRuns) {
+      if (r.tag) sameNoteTags.push(r.text);
+    }
+    const mergedTagsMap = new Map<string, string>();
+    for (const t of existingTags) {
+      const k = normalizeTagText(t).toLowerCase();
+      if (k && !mergedTagsMap.has(k)) mergedTagsMap.set(k, normalizeTagText(t));
+    }
+    for (const t of sameNoteTags) {
+      const k = normalizeTagText(t).toLowerCase();
+      if (k && !mergedTagsMap.has(k)) mergedTagsMap.set(k, normalizeTagText(t));
+    }
+
+    const items = rankTagSuggestions(m.query, Array.from(mergedTagsMap.values()), {
+      maxResults: 6,
+    });
+
+    if (items.length === 0) return null;
+    return {
+      hashStart: m.hashStart,
+      end: clamped,
+      query: m.query,
+      items,
+    };
+  }, [
+    isFocused,
+    selectionRange.start,
+    selectionRange.end,
+    spellPopover,
+    latexComposer,
+    activeEmojiMatch,
+    activeLatexCmdMatch,
+    caretIndex,
+    activePlainText,
+    activeLineIndex,
+    content,
+    isOffsetInsideSpecialRun,
+    dismissedHashTagStart,
+    existingTags,
   ]);
 
   useEffect(() => {
     setEmojiActiveIdx(0);
   }, [activeEmojiMatch?.colonStart, activeEmojiMatch?.items[0]?.slug]);
+
+  useEffect(() => {
+    setLatexCmdActiveIdx(0);
+  }, [activeLatexCmdMatch?.start, activeLatexCmdMatch?.items[0]?.command]);
+
+  useEffect(() => {
+    setHashTagActiveIdx(0);
+  }, [activeHashTagMatch?.hashStart, activeHashTagMatch?.items[0]?.tag]);
 
   useEffect(() => {
     if (dismissedEmojiStart !== null) {
@@ -2352,7 +3342,25 @@ export function EditorCanvas({
         setDismissedEmojiStart(null);
       }
     }
-  }, [activePlainText, caretIndex, dismissedEmojiStart]);
+    if (dismissedLatexCmdStart !== null) {
+      const before = activePlainText.slice(0, Math.min(caretIndex, activePlainText.length));
+      if (!findLatexCommandMatch(before)) {
+        setDismissedLatexCmdStart(null);
+      }
+    }
+    if (dismissedHashTagStart !== null) {
+      const before = activePlainText.slice(0, Math.min(caretIndex, activePlainText.length));
+      if (!findInlineHashTagMatch(before)) {
+        setDismissedHashTagStart(null);
+      }
+    }
+  }, [
+    activePlainText,
+    caretIndex,
+    dismissedEmojiStart,
+    dismissedLatexCmdStart,
+    dismissedHashTagStart,
+  ]);
 
   const handlePickEmojiSuggestion = useCallback(
     (item: EmojiSearchItem) => {
@@ -2376,16 +3384,13 @@ export function EditorCanvas({
         replacement,
       );
       const nextPos = activeEmojiMatch.colonStart + replacement.length;
-      const prefix = activeParsedLine.raw.slice(
-        0,
-        activeParsedLine.bodyStart - activeParsedLine.start,
-      );
+      const { prefix, suffix } = splitParsedLineParts(activeParsedLine);
       setDismissedEmojiStart(null);
       setEmojiActiveIdx(0);
       setActiveTypingCaret(null);
       playTypingSound(sound, 'char', soundVolume);
       onChange(
-        replaceLineInContent(activeLineIndex, prefix + runsToInlineMarkdown(nextRuns)),
+        replaceLineInContent(activeLineIndex, prefix + runsToInlineMarkdown(nextRuns) + suffix),
         { discrete: true },
       );
       focusLineAt(activeLineIndex, nextPos, nextPos);
@@ -2403,22 +3408,184 @@ export function EditorCanvas({
     ],
   );
 
-  // Inline WYSIWYG toggle formatting (bold, italic, underline, highlight, wikilink)
+  const handlePickLatexCommand = useCallback(
+    (entry: LatexCommandEntry) => {
+      if (!activeLatexCmdMatch || !activeParsedLine) return;
+      const { prefix, suffix } = splitParsedLineParts(activeParsedLine);
+      const firstSplit = splitRunsAt(activeRuns, activeLatexCmdMatch.start);
+      const secondSplit = splitRunsAt(firstSplit.out, activeLatexCmdMatch.end);
+      const before = secondSplit.out.slice(0, firstSplit.index);
+      const after = secondSplit.out.slice(secondSplit.index);
+
+      if (entry.templateId) {
+        const tmpl = getLatexSlotTemplate(entry.templateId);
+        const defaults: Record<string, string> = {};
+        if (tmpl) {
+          for (const f of tmpl.fields) {
+            defaults[f.key] = f.defaultValue ?? '';
+          }
+        }
+        const cleanedRuns = [...before, ...after];
+        const coords = getPopoverCoordsForLineOffset(
+          activeLineIndex,
+          activeLatexCmdMatch.start,
+          400,
+        );
+        setDismissedLatexCmdStart(null);
+        setLatexCmdActiveIdx(0);
+        setActiveTypingCaret(null);
+        pendingLocalEchoesRef.current.delete(activeLineIndex);
+        onChange(
+          renumberOrderedLists(
+            replaceLineInContent(activeLineIndex, prefix + runsToInlineMarkdown(cleanedRuns) + suffix),
+          ),
+          { discrete: true },
+        );
+        setLatexComposer({
+          lineIndex: activeLineIndex,
+          start: activeLatexCmdMatch.start,
+          end: activeLatexCmdMatch.start,
+          tex: tmpl ? tmpl.buildTex(defaults) : entry.tex,
+          displayMode: false,
+          activeGroupIdx: 0,
+          mode: tmpl ? 'visual' : 'raw',
+          slotTemplateId: tmpl ? tmpl.id : null,
+          slotValues: defaults,
+          activeSlotKey: tmpl?.fields[0]?.key ?? null,
+          top: coords.top,
+          left: coords.left,
+        });
+        playTypingSound(sound, 'space', soundVolume);
+        setCaretIndex(activeLatexCmdMatch.start);
+        setSelectionRange({
+          start: activeLatexCmdMatch.start,
+          end: activeLatexCmdMatch.start,
+        });
+        return;
+      }
+
+      const afterPlain = runsToPlainText(after);
+      const needsSpace = !afterPlain.startsWith(' ');
+      const latexRun: StyledRun = { text: entry.tex, latex: true };
+      const inserted: StyledRun[] = needsSpace
+        ? [latexRun, { text: ' ' }]
+        : [latexRun];
+      const nextRuns = [...before, ...inserted, ...after];
+      const nextPos =
+        activeLatexCmdMatch.start + entry.tex.length + (needsSpace ? 1 : 0);
+
+      setDismissedLatexCmdStart(null);
+      setLatexCmdActiveIdx(0);
+      setActiveTypingCaret(null);
+      pendingLocalEchoesRef.current.delete(activeLineIndex);
+      playTypingSound(sound, 'char', soundVolume);
+      onChange(
+        renumberOrderedLists(
+          replaceLineInContent(activeLineIndex, prefix + runsToInlineMarkdown(nextRuns) + suffix),
+        ),
+        { discrete: true },
+      );
+      focusLineAt(activeLineIndex, nextPos, nextPos);
+    },
+    [
+      activeLatexCmdMatch,
+      activeLineIndex,
+      activeParsedLine,
+      activeRuns,
+      focusLineAt,
+      getPopoverCoordsForLineOffset,
+      onChange,
+      replaceLineInContent,
+      sound,
+      soundVolume,
+    ],
+  );
+
+  const handlePickHashTag = useCallback(
+    (tagText: string) => {
+      if (!activeHashTagMatch || !activeParsedLine) return;
+      const clean = normalizeTagText(tagText);
+      if (!clean) return;
+      const { prefix, suffix } = splitParsedLineParts(activeParsedLine);
+      const firstSplit = splitRunsAt(activeRuns, activeHashTagMatch.hashStart);
+      const secondSplit = splitRunsAt(firstSplit.out, activeHashTagMatch.end);
+      const before = secondSplit.out.slice(0, firstSplit.index);
+      const after = secondSplit.out.slice(secondSplit.index);
+      const afterPlain = runsToPlainText(after);
+      const needsSpace = !afterPlain.startsWith(' ');
+      const inserted: StyledRun[] = needsSpace
+        ? [{ text: clean, tag: true }, { text: ' ' }]
+        : [{ text: clean, tag: true }];
+      const nextRuns = [...before, ...inserted, ...after];
+      const nextPos =
+        activeHashTagMatch.hashStart + clean.length + (needsSpace ? 1 : 0);
+
+      setDismissedHashTagStart(null);
+      setHashTagActiveIdx(0);
+      setActiveTypingCaret(null);
+      pendingLocalEchoesRef.current.delete(activeLineIndex);
+      playTypingSound(sound, 'char', soundVolume);
+      onChange(
+        renumberOrderedLists(
+          replaceLineInContent(activeLineIndex, prefix + runsToInlineMarkdown(nextRuns) + suffix),
+        ),
+        { discrete: true },
+      );
+      focusLineAt(activeLineIndex, nextPos, nextPos);
+    },
+    [
+      activeHashTagMatch,
+      activeLineIndex,
+      activeParsedLine,
+      activeRuns,
+      focusLineAt,
+      onChange,
+      replaceLineInContent,
+      sound,
+      soundVolume,
+    ],
+  );
+
+  const getLiveActiveSelection = useCallback(() => {
+    const el = lineRefs.current.get(activeLineIndex);
+    if (el && document.activeElement === el) {
+      const liveRuns = domToRuns(el as unknown as DomNodeLike);
+      const vis = getVisibleSelectionOffsets(el);
+      if (vis) {
+        return {
+          s: Math.min(vis.start, vis.end),
+          e: Math.max(vis.start, vis.end),
+          runs: liveRuns,
+          elFocused: true,
+        };
+      }
+    }
+    return {
+      s: Math.min(selectionRangeRef.current.start, selectionRangeRef.current.end),
+      e: Math.max(selectionRangeRef.current.start, selectionRangeRef.current.end),
+      runs: activeRuns,
+      elFocused: false,
+    };
+  }, [activeLineIndex, activeRuns]);
+
+  // Inline WYSIWYG toggle formatting (bold, italic, underline, strike, highlight, code, wikilink)
   const runInlineToggle = useCallback(
     (prop: InlineToggleProp) => {
+      if (readOnly) return;
       pendingLocalEchoesRef.current.clear();
       if (isAllSelected) {
+        updatePendingTypingStyle(null);
         const rawLines = content.split('\n');
         for (const block of blocks) {
           if (block.type !== 'line') continue;
           const parsed = parsedLines[block.lineIndex];
           if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
-          const prefix = parsed.raw.slice(0, parsed.bodyStart - parsed.start);
-          const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
-          const runs = inlineMarkdownToRuns(bodyMd);
+          const { prefix, bodyMd, suffix } = splitParsedLineParts(parsed);
+          const runs = parseBodyRuns(bodyMd);
           const len = runsToPlainText(runs).length;
           if (len === 0) continue;
-          rawLines[block.lineIndex] = prefix + runsToInlineMarkdown(toggleRunFormat(runs, 0, len, prop));
+          rawLines[block.lineIndex] =
+            prefix + runsToInlineMarkdown(toggleRunFormat(runs, 0, len, prop)) + suffix;
         }
         onChange(rawLines.join('\n'), { discrete: true });
         playTypingSound(sound, 'char', soundVolume);
@@ -2428,6 +3595,7 @@ export function EditorCanvas({
       }
 
       if (multiSelection && isCrossLineSelection(multiSelection)) {
+        updatePendingTypingStyle(null);
         const nextText = applyMultiLineInlineToggle(content, parsedLines, multiSelection, prop);
         onChange(nextText, { discrete: true });
         playTypingSound(sound, 'char', soundVolume);
@@ -2436,16 +3604,45 @@ export function EditorCanvas({
       }
 
       if (!activeParsedLine) return;
-      const s = Math.min(selectionRange.start, selectionRange.end);
-      const e = Math.max(selectionRange.start, selectionRange.end);
-      if (s === e) return;
-      const nextRuns = toggleRunFormat(activeRuns, s, e, prop);
-      const prefix = activeParsedLine.raw.slice(
-        0,
-        activeParsedLine.bodyStart - activeParsedLine.start,
-      );
+      const { s, e, runs: liveRuns, elFocused } = getLiveActiveSelection();
+      if (s === e) {
+        const cur = pendingTypingStyleRef.current;
+        const baseStyle =
+          cur && cur.lineIndex === activeLineIndex && cur.offset === s
+            ? cur.style
+            : getEffectiveStyleAtOffset(liveRuns, s);
+        const nextStyle = toggleTypingStyleProp(baseStyle, prop);
+        updatePendingTypingStyle({
+          lineIndex: activeLineIndex,
+          offset: s,
+          style: nextStyle,
+        });
+        if (!elFocused) {
+          const targetEl = lineRefs.current.get(activeLineIndex);
+          targetEl?.focus({ preventScroll: true });
+          if (targetEl) {
+            setVisibleSelectionOffsets(
+              targetEl,
+              s,
+              s,
+              !hasAnyActiveTypingMark(nextStyle),
+            );
+          }
+          setIsFocused(true);
+        }
+        playTypingSound(sound, 'char', soundVolume);
+        markTypingPulse();
+        return;
+      }
+
+      updatePendingTypingStyle(null);
+      const nextRuns = toggleRunFormat(liveRuns, s, e, prop);
+      const { prefix, suffix } = splitParsedLineParts(activeParsedLine);
       onChange(
-        replaceLineInContent(activeLineIndex, prefix + runsToInlineMarkdown(nextRuns)),
+        replaceLineInContent(
+          activeLineIndex,
+          prefix + runsToInlineMarkdown(nextRuns) + suffix,
+        ),
         { discrete: true },
       );
       playTypingSound(sound, 'char', soundVolume);
@@ -2455,27 +3652,120 @@ export function EditorCanvas({
     [
       activeLineIndex,
       activeParsedLine,
-      activeRuns,
       blocks,
       content,
       focusLineAt,
+      getLiveActiveSelection,
       isAllSelected,
       markTypingPulse,
       multiSelection,
       onChange,
+      parseBodyRuns,
       parsedLines,
+      readOnly,
       replaceLineInContent,
       selectAllDocumentLines,
-      selectionRange.end,
-      selectionRange.start,
       sound,
       soundVolume,
+      updatePendingTypingStyle,
     ],
   );
+
+  const runClearInlineFormat = useCallback(() => {
+    if (readOnly) return;
+    pendingLocalEchoesRef.current.clear();
+    if (isAllSelected) {
+      updatePendingTypingStyle(null);
+      const rawLines = content.split('\n');
+      for (const block of blocks) {
+        if (block.type !== 'line') continue;
+        const parsed = parsedLines[block.lineIndex];
+        if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
+        const { prefix, bodyMd, suffix } = splitParsedLineParts(parsed);
+        const runs = parseBodyRuns(bodyMd);
+        const len = runsToPlainText(runs).length;
+        if (len === 0) continue;
+        rawLines[block.lineIndex] =
+          prefix + runsToInlineMarkdown(clearRunsFormat(runs, 0, len)) + suffix;
+      }
+      onChange(rawLines.join('\n'), { discrete: true });
+      playTypingSound(sound, 'char', soundVolume);
+      markTypingPulse();
+      window.requestAnimationFrame(() => selectAllDocumentLines());
+      return;
+    }
+    if (multiSelection && isCrossLineSelection(multiSelection)) {
+      updatePendingTypingStyle(null);
+      const norm = normalizeMultiLineSelection(multiSelection);
+      const rawLines = content.split('\n');
+      for (let i = norm.startLine; i <= norm.endLine; i++) {
+        const parsed = parsedLines[i];
+        if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
+        const { prefix, bodyMd, suffix } = splitParsedLineParts(parsed);
+        const runs = parseBodyRuns(bodyMd);
+        const plainLen = runsToPlainText(runs).length;
+        const bounds = getLineVisibleSliceBounds(i, plainLen, norm);
+        if (!bounds || bounds.start === bounds.end) continue;
+        rawLines[i] =
+          prefix +
+          runsToInlineMarkdown(clearRunsFormat(runs, bounds.start, bounds.end)) +
+          suffix;
+      }
+      onChange(rawLines.join('\n'), { discrete: true });
+      playTypingSound(sound, 'char', soundVolume);
+      markTypingPulse();
+      return;
+    }
+    if (!activeParsedLine) return;
+    const { s, e, runs: liveRuns } = getLiveActiveSelection();
+    if (s === e) {
+      updatePendingTypingStyle({
+        lineIndex: activeLineIndex,
+        offset: s,
+        style: {},
+      });
+      playTypingSound(sound, 'char', soundVolume);
+      markTypingPulse();
+      return;
+    }
+    updatePendingTypingStyle(null);
+    const nextRuns = clearRunsFormat(liveRuns, s, e);
+    const { prefix, suffix } = splitParsedLineParts(activeParsedLine);
+    onChange(
+      replaceLineInContent(
+        activeLineIndex,
+        prefix + runsToInlineMarkdown(nextRuns) + suffix,
+      ),
+      { discrete: true },
+    );
+    playTypingSound(sound, 'char', soundVolume);
+    markTypingPulse();
+    focusLineAt(activeLineIndex, s, e);
+  }, [
+    activeLineIndex,
+    activeParsedLine,
+    blocks,
+    content,
+    focusLineAt,
+    getLiveActiveSelection,
+    isAllSelected,
+    markTypingPulse,
+    multiSelection,
+    onChange,
+    parseBodyRuns,
+    parsedLines,
+    readOnly,
+    replaceLineInContent,
+    selectAllDocumentLines,
+    sound,
+    soundVolume,
+    updatePendingTypingStyle,
+  ]);
 
   // Clean replacement color application (replaces any existing color instead of stacking)
   const runApplyColor = useCallback(
     (hex: string | null) => {
+      if (readOnly) return;
       pendingLocalEchoesRef.current.clear();
       if (isAllSelected) {
         const rawLines = content.split('\n');
@@ -2483,12 +3773,12 @@ export function EditorCanvas({
           if (block.type !== 'line') continue;
           const parsed = parsedLines[block.lineIndex];
           if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
-          const prefix = parsed.raw.slice(0, parsed.bodyStart - parsed.start);
-          const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
-          const runs = inlineMarkdownToRuns(bodyMd);
+          const { prefix, bodyMd, suffix } = splitParsedLineParts(parsed);
+          const runs = parseBodyRuns(bodyMd);
           const len = runsToPlainText(runs).length;
           if (len === 0) continue;
-          rawLines[block.lineIndex] = prefix + runsToInlineMarkdown(applyRunColor(runs, 0, len, hex));
+          rawLines[block.lineIndex] =
+            prefix + runsToInlineMarkdown(applyRunColor(runs, 0, len, hex)) + suffix;
         }
         onChange(rawLines.join('\n'), { discrete: true });
         playTypingSound(sound, 'char', soundVolume);
@@ -2506,16 +3796,15 @@ export function EditorCanvas({
       }
 
       if (!activeParsedLine) return;
-      const s = Math.min(selectionRange.start, selectionRange.end);
-      const e = Math.max(selectionRange.start, selectionRange.end);
+      const { s, e, runs: liveRuns } = getLiveActiveSelection();
       if (s === e) return;
-      const nextRuns = applyRunColor(activeRuns, s, e, hex);
-      const prefix = activeParsedLine.raw.slice(
-        0,
-        activeParsedLine.bodyStart - activeParsedLine.start,
-      );
+      const nextRuns = applyRunColor(liveRuns, s, e, hex);
+      const { prefix, suffix } = splitParsedLineParts(activeParsedLine);
       onChange(
-        replaceLineInContent(activeLineIndex, prefix + runsToInlineMarkdown(nextRuns)),
+        replaceLineInContent(
+          activeLineIndex,
+          prefix + runsToInlineMarkdown(nextRuns) + suffix,
+        ),
         { discrete: true },
       );
       playTypingSound(sound, 'char', soundVolume);
@@ -2525,19 +3814,182 @@ export function EditorCanvas({
     [
       activeLineIndex,
       activeParsedLine,
-      activeRuns,
       blocks,
       content,
       focusLineAt,
+      getLiveActiveSelection,
+      isAllSelected,
+      markTypingPulse,
+      multiSelection,
+      onChange,
+      parseBodyRuns,
+      parsedLines,
+      readOnly,
+      replaceLineInContent,
+      selectAllDocumentLines,
+      sound,
+      soundVolume,
+    ],
+  );
+
+  // Per-selection multi-font application in the notepad editor
+  const runApplyFont = useCallback(
+    (fontId: string | null) => {
+      if (readOnly) return;
+      pendingLocalEchoesRef.current.clear();
+      if (isAllSelected) {
+        updatePendingTypingStyle(null);
+        const rawLines = content.split('\n');
+        for (const block of blocks) {
+          if (block.type !== 'line') continue;
+          const parsed = parsedLines[block.lineIndex];
+          if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
+          const { prefix, bodyMd, suffix } = splitParsedLineParts(parsed);
+          const runs = parseBodyRuns(bodyMd);
+          const len = runsToPlainText(runs).length;
+          if (len === 0) continue;
+          rawLines[block.lineIndex] =
+            prefix + runsToInlineMarkdown(applyRunFont(runs, 0, len, fontId)) + suffix;
+        }
+        onChange(rawLines.join('\n'), { discrete: true });
+        playTypingSound(sound, 'char', soundVolume);
+        markTypingPulse();
+        window.requestAnimationFrame(() => selectAllDocumentLines());
+        return;
+      }
+
+      if (multiSelection && isCrossLineSelection(multiSelection)) {
+        updatePendingTypingStyle(null);
+        const nextText = applyMultiLineFont(content, parsedLines, multiSelection, fontId);
+        onChange(nextText, { discrete: true });
+        playTypingSound(sound, 'char', soundVolume);
+        markTypingPulse();
+        return;
+      }
+
+      if (!activeParsedLine) return;
+      const { s, e, runs: liveRuns, elFocused } = getLiveActiveSelection();
+      if (s === e) {
+        const cur = pendingTypingStyleRef.current;
+        const baseStyle =
+          cur && cur.lineIndex === activeLineIndex && cur.offset === s
+            ? cur.style
+            : getEffectiveStyleAtOffset(liveRuns, s);
+        const nextStyle: TypingStyle = { ...baseStyle };
+        if (fontId) {
+          nextStyle.font = fontId;
+        } else {
+          delete nextStyle.font;
+        }
+        updatePendingTypingStyle({
+          lineIndex: activeLineIndex,
+          offset: s,
+          style: nextStyle,
+        });
+        if (!elFocused) {
+          const targetEl = lineRefs.current.get(activeLineIndex);
+          targetEl?.focus({ preventScroll: true });
+          setIsFocused(true);
+        }
+        playTypingSound(sound, 'char', soundVolume);
+        markTypingPulse();
+        return;
+      }
+      updatePendingTypingStyle(null);
+      const nextRuns = applyRunFont(liveRuns, s, e, fontId);
+      const { prefix, suffix } = splitParsedLineParts(activeParsedLine);
+      onChange(
+        replaceLineInContent(
+          activeLineIndex,
+          prefix + runsToInlineMarkdown(nextRuns) + suffix,
+        ),
+        { discrete: true },
+      );
+      playTypingSound(sound, 'char', soundVolume);
+      markTypingPulse();
+      focusLineAt(activeLineIndex, s, e);
+    },
+    [
+      activeLineIndex,
+      activeParsedLine,
+      blocks,
+      content,
+      focusLineAt,
+      getLiveActiveSelection,
+      isAllSelected,
+      markTypingPulse,
+      multiSelection,
+      onChange,
+      parseBodyRuns,
+      parsedLines,
+      readOnly,
+      replaceLineInContent,
+      selectAllDocumentLines,
+      sound,
+      soundVolume,
+      updatePendingTypingStyle,
+    ],
+  );
+
+  // Per-line alignment across single line, cross-line selection, and Select All
+  const runApplyAlign = useCallback(
+    (align: TextAlignMode) => {
+      if (readOnly) return;
+      pendingLocalEchoesRef.current.clear();
+      if (isAllSelected) {
+        const rawLines = content.split('\n');
+        for (const block of blocks) {
+          if (block.type !== 'line') continue;
+          const parsed = parsedLines[block.lineIndex];
+          if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
+          rawLines[block.lineIndex] = applyAlignmentToRawLine(parsed.raw, align);
+        }
+        onChange(rawLines.join('\n'), { discrete: true });
+        playTypingSound(sound, 'char', soundVolume);
+        markTypingPulse();
+        window.requestAnimationFrame(() => selectAllDocumentLines());
+        return;
+      }
+
+      if (multiSelection && isCrossLineSelection(multiSelection)) {
+        const nextText = applyMultiLineAlignment(content, parsedLines, multiSelection, align);
+        onChange(nextText, { discrete: true });
+        playTypingSound(sound, 'char', soundVolume);
+        markTypingPulse();
+        return;
+      }
+
+      if (
+        !activeParsedLine ||
+        activeParsedLine.kind === 'divider' ||
+        activeParsedLine.kind === 'codeblock'
+      ) {
+        return;
+      }
+      const { s, e } = getLiveActiveSelection();
+      const nextRaw = applyAlignmentToRawLine(activeParsedLine.raw, align);
+      onChange(replaceLineInContent(activeLineIndex, nextRaw), { discrete: true });
+      playTypingSound(sound, 'char', soundVolume);
+      markTypingPulse();
+      const maxVis = activePlainText.length;
+      focusLineAt(activeLineIndex, Math.min(s, maxVis), Math.min(e, maxVis));
+    },
+    [
+      activeLineIndex,
+      activeParsedLine,
+      activePlainText.length,
+      blocks,
+      content,
+      focusLineAt,
+      getLiveActiveSelection,
       isAllSelected,
       markTypingPulse,
       multiSelection,
       onChange,
       parsedLines,
+      readOnly,
       replaceLineInContent,
       selectAllDocumentLines,
-      selectionRange.end,
-      selectionRange.start,
       sound,
       soundVolume,
     ],
@@ -2634,11 +4086,12 @@ export function EditorCanvas({
         discrete: true,
       });
       playTypingSound(sound, 'char', soundVolume);
+      const { s, e } = getLiveActiveSelection();
       const maxVis = activePlainText.length;
       focusLineAt(
         activeLineIndex,
-        Math.min(selectionRange.start, maxVis),
-        Math.min(selectionRange.end, maxVis),
+        Math.min(s, maxVis),
+        Math.min(e, maxVis),
       );
     },
     [
@@ -2648,6 +4101,7 @@ export function EditorCanvas({
       blocks,
       content,
       focusLineAt,
+      getLiveActiveSelection,
       isAllSelected,
       markTypingPulse,
       multiSelection,
@@ -2655,15 +4109,207 @@ export function EditorCanvas({
       parsedLines,
       replaceLineInContent,
       selectAllDocumentLines,
-      selectionRange.end,
-      selectionRange.start,
       sound,
       soundVolume,
     ],
   );
 
+  const runApplyParagraph = useCallback(() => {
+    pendingLocalEchoesRef.current.clear();
+    if (isAllSelected) {
+      const rawLines = content.split('\n');
+      for (const block of blocks) {
+        if (block.type !== 'line') continue;
+        const parsed = parsedLines[block.lineIndex];
+        if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
+        rawLines[block.lineIndex] = clearRawLinePrefix(parsed.raw);
+      }
+      onChange(renumberOrderedLists(rawLines.join('\n')), { discrete: true });
+      playTypingSound(sound, 'char', soundVolume);
+      markTypingPulse();
+      window.requestAnimationFrame(() => selectAllDocumentLines());
+      return;
+    }
+    if (multiSelection && isCrossLineSelection(multiSelection)) {
+      const norm = normalizeMultiLineSelection(multiSelection);
+      const rawLines = content.split('\n');
+      for (let i = norm.startLine; i <= norm.endLine; i++) {
+        const parsed = parsedLines[i];
+        if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
+        rawLines[i] = clearRawLinePrefix(parsed.raw);
+      }
+      onChange(renumberOrderedLists(rawLines.join('\n')), { discrete: true });
+      playTypingSound(sound, 'char', soundVolume);
+      markTypingPulse();
+      return;
+    }
+    if (!activeParsedLine) return;
+    const nextRaw = clearRawLinePrefix(activeParsedLine.raw);
+    onChange(renumberOrderedLists(replaceLineInContent(activeLineIndex, nextRaw)), {
+      discrete: true,
+    });
+    playTypingSound(sound, 'char', soundVolume);
+    markTypingPulse();
+    const { s, e } = getLiveActiveSelection();
+    const maxVis = activePlainText.length;
+    focusLineAt(activeLineIndex, Math.min(s, maxVis), Math.min(e, maxVis));
+  }, [
+    activeLineIndex,
+    activeParsedLine,
+    activePlainText.length,
+    blocks,
+    content,
+    focusLineAt,
+    getLiveActiveSelection,
+    isAllSelected,
+    markTypingPulse,
+    multiSelection,
+    onChange,
+    parsedLines,
+    replaceLineInContent,
+    selectAllDocumentLines,
+    sound,
+    soundVolume,
+  ]);
+
+  const runToggleTaskLine = useCallback(() => {
+    if (!activeParsedLine || activeParsedLine.kind === 'divider' || activeParsedLine.kind === 'codeblock') {
+      return;
+    }
+    pendingLocalEchoesRef.current.clear();
+    const nextRaw = toggleOrConvertTaskLine(activeParsedLine.raw);
+    onChange(renumberOrderedLists(replaceLineInContent(activeLineIndex, nextRaw)), {
+      discrete: true,
+    });
+    playTypingSound(sound, 'space', soundVolume);
+    markTypingPulse();
+    const { s, e } = getLiveActiveSelection();
+    const maxVis = activePlainText.length;
+    focusLineAt(activeLineIndex, Math.min(s, maxVis), Math.min(e, maxVis));
+  }, [
+    activeLineIndex,
+    activeParsedLine,
+    activePlainText.length,
+    focusLineAt,
+    getLiveActiveSelection,
+    markTypingPulse,
+    onChange,
+    replaceLineInContent,
+    sound,
+    soundVolume,
+  ]);
+
+  const runIndentList = useCallback(
+    (delta: 1 | -1) => {
+      if (!activeParsedLine) return;
+      const updatedRaw =
+        delta === 1
+          ? indentRawListLine(activeParsedLine.raw)
+          : outdentRawListLine(activeParsedLine.raw);
+      if (updatedRaw === null) return;
+      pendingLocalEchoesRef.current.clear();
+      onChange(renumberOrderedLists(replaceLineInContent(activeLineIndex, updatedRaw)), {
+        discrete: true,
+      });
+      playTypingSound(sound, 'space', soundVolume);
+      markTypingPulse();
+      const { s, e } = getLiveActiveSelection();
+      focusLineAt(activeLineIndex, s, e);
+    },
+    [
+      activeLineIndex,
+      activeParsedLine,
+      focusLineAt,
+      getLiveActiveSelection,
+      markTypingPulse,
+      onChange,
+      replaceLineInContent,
+      sound,
+      soundVolume,
+    ],
+  );
+
+  const executeEditorShortcut = useCallback(
+    (action: EditorShortcutAction) => {
+      switch (action) {
+        case 'select-all':
+          setMultiSelection(null);
+          selectAllDocumentLines();
+          return;
+        case 'inline-bold':
+          runInlineToggle('bold');
+          return;
+        case 'inline-italic':
+          runInlineToggle('italic');
+          return;
+        case 'inline-underline':
+          runInlineToggle('underline');
+          return;
+        case 'inline-strike':
+          runInlineToggle('strike');
+          return;
+        case 'inline-highlight':
+          runInlineToggle('highlight');
+          return;
+        case 'inline-code':
+          runInlineToggle('code');
+          return;
+        case 'inline-wikilink':
+          runInlineToggle('wikilink');
+          return;
+        case 'clear-inline':
+          runClearInlineFormat();
+          return;
+        case 'heading-1':
+          runApplyHeading(1);
+          return;
+        case 'heading-2':
+          runApplyHeading(2);
+          return;
+        case 'heading-3':
+          runApplyHeading(3);
+          return;
+        case 'paragraph':
+          runApplyParagraph();
+          return;
+        case 'ordered-list':
+          runTogglePrefix('ordered');
+          return;
+        case 'bullet-list':
+          runTogglePrefix('bullet');
+          return;
+        case 'task-list':
+          runTogglePrefix('task');
+          return;
+        case 'blockquote':
+          runTogglePrefix('quote');
+          return;
+        case 'toggle-task':
+          runToggleTaskLine();
+          return;
+        case 'indent-list':
+          runIndentList(1);
+          return;
+        case 'outdent-list':
+          runIndentList(-1);
+          return;
+      }
+    },
+    [
+      runApplyHeading,
+      runApplyParagraph,
+      runClearInlineFormat,
+      runIndentList,
+      runInlineToggle,
+      runTogglePrefix,
+      runToggleTaskLine,
+      selectAllDocumentLines,
+    ],
+  );
+
   const handlePastePlainText = useCallback(
     (lineIndex: number, text: string, el: HTMLDivElement) => {
+      if (readOnly) return;
       const normalized = text.replace(/\r\n?/g, '\n');
       if (isAllSelected) {
         setIsAllSelected(false);
@@ -2675,10 +4321,8 @@ export function EditorCanvas({
         const pastedLines = normalized.split('\n');
         const targetIdx = pastedLines.length - 1;
         const lastParsed = parseMarkdownLines(pastedLines[targetIdx] ?? '')[0];
-        const bodyMd = lastParsed
-          ? lastParsed.raw.slice(lastParsed.bodyStart - lastParsed.start)
-          : '';
-        const endLen = runsToPlainText(inlineMarkdownToRuns(bodyMd)).length;
+        const bodyMd = lastParsed ? splitParsedLineParts(lastParsed).bodyMd : '';
+        const endLen = runsToPlainText(parseBodyRuns(bodyMd)).length;
         focusLineAt(targetIdx, endLen, endLen);
         return;
       }
@@ -2696,7 +4340,7 @@ export function EditorCanvas({
 
       const parsed = parsedLines[lineIndex];
       if (!parsed) return;
-      const prefix = parsed.raw.slice(0, parsed.bodyStart - parsed.start);
+      const { prefix, suffix } = splitParsedLineParts(parsed);
       const currentRuns = domToRuns(el as unknown as DomNodeLike);
       const vis = getVisibleSelectionOffsets(el) ?? {
         start: runsToPlainText(currentRuns).length,
@@ -2710,17 +4354,16 @@ export function EditorCanvas({
         const expanded = expandPlainRunsInlineShortcuts(
           splicedRuns,
           s + normalized.length,
+          { latexEnabled },
         );
-        const combinedRaw = prefix + runsToInlineMarkdown(expanded.runs);
+        const combinedRaw = prefix + runsToInlineMarkdown(expanded.runs) + suffix;
         const nextParsedSingle = parseMarkdownLines(combinedRaw)[0];
         onChange(replaceLineInContent(lineIndex, combinedRaw), { discrete: true });
         playTypingSound(sound, 'char', soundVolume);
         markTypingPulse();
         if (nextParsedSingle && nextParsedSingle.kind !== parsed.kind) {
-          const newBody = nextParsedSingle.raw.slice(
-            nextParsedSingle.bodyStart - nextParsedSingle.start,
-          );
-          const len = runsToPlainText(inlineMarkdownToRuns(newBody)).length;
+          const newBody = splitParsedLineParts(nextParsedSingle).bodyMd;
+          const len = runsToPlainText(parseBodyRuns(newBody)).length;
           focusLineAt(lineIndex, len, len);
         } else {
           focusLineAt(
@@ -2742,7 +4385,7 @@ export function EditorCanvas({
         prefix + runsToInlineMarkdown(beforeRuns) + pasteLines[0];
       const middleLines = pasteLines.slice(1, -1);
       const lastLineText = pasteLines[pasteLines.length - 1];
-      const lastLineMd = lastLineText + runsToInlineMarkdown(afterRuns);
+      const lastLineMd = lastLineText + runsToInlineMarkdown(afterRuns) + suffix;
 
       const rawLines = content.split('\n');
       rawLines.splice(lineIndex, 1, firstLineMd, ...middleLines, lastLineMd);
@@ -2757,10 +4400,13 @@ export function EditorCanvas({
       content,
       focusLineAt,
       isAllSelected,
+      latexEnabled,
       markTypingPulse,
       multiSelection,
       onChange,
+      parseBodyRuns,
       parsedLines,
+      readOnly,
       replaceLineInContent,
       sound,
       soundVolume,
@@ -2769,6 +4415,7 @@ export function EditorCanvas({
 
   const handleLineKeyDown = useCallback(
     (lineIndex: number, e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (readOnly) return;
       const parsed = parsedLines[lineIndex];
       if (!parsed) return;
       const el = e.currentTarget;
@@ -2794,14 +4441,30 @@ export function EditorCanvas({
         return;
       }
 
-      if (e.key === 'Escape' && (spellPopover || activeEmojiMatch || toolbarPos || isAllSelected)) {
+      if (
+        e.key === 'Escape' &&
+        (spellPopover ||
+          dividerPopover ||
+          activeEmojiMatch ||
+          activeLatexCmdMatch ||
+          activeHashTagMatch ||
+          toolbarPos ||
+          isAllSelected)
+      ) {
         e.preventDefault();
         e.stopPropagation();
         setSpellPopover(null);
+        setDividerPopover(null);
         setToolbarPos(null);
         setIsAllSelected(false);
         if (activeEmojiMatch) {
           setDismissedEmojiStart(activeEmojiMatch.colonStart);
+        }
+        if (activeLatexCmdMatch) {
+          setDismissedLatexCmdStart(activeLatexCmdMatch.start);
+        }
+        if (activeHashTagMatch) {
+          setDismissedHashTagStart(activeHashTagMatch.hashStart);
         }
         return;
       }
@@ -2838,24 +4501,85 @@ export function EditorCanvas({
         }
       }
 
-      // Formatting shortcuts: Cmd/Ctrl + B / I / U
-      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
-        const lower = e.key.toLowerCase();
-        if (lower === 'b') {
+      if (
+        activeLatexCmdMatch &&
+        activeLatexCmdMatch.items.length > 0 &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        if (e.key === 'ArrowDown') {
           e.preventDefault();
-          runInlineToggle('bold');
+          setLatexCmdActiveIdx(
+            (idx) => (idx + 1) % activeLatexCmdMatch.items.length,
+          );
           return;
         }
-        if (lower === 'i') {
+        if (e.key === 'ArrowUp') {
           e.preventDefault();
-          runInlineToggle('italic');
+          setLatexCmdActiveIdx(
+            (idx) =>
+              (idx - 1 + activeLatexCmdMatch.items.length) %
+              activeLatexCmdMatch.items.length,
+          );
           return;
         }
-        if (lower === 'u') {
+        if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
           e.preventDefault();
-          runInlineToggle('underline');
+          if (!e.repeat) {
+            handlePickLatexCommand(
+              activeLatexCmdMatch.items[latexCmdActiveIdx] ??
+                activeLatexCmdMatch.items[0],
+            );
+          }
           return;
         }
+      }
+
+      if (
+        activeHashTagMatch &&
+        activeHashTagMatch.items.length > 0 &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setHashTagActiveIdx(
+            (idx) => (idx + 1) % activeHashTagMatch.items.length,
+          );
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setHashTagActiveIdx(
+            (idx) =>
+              (idx - 1 + activeHashTagMatch.items.length) %
+              activeHashTagMatch.items.length,
+          );
+          return;
+        }
+        if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+          e.preventDefault();
+          if (!e.repeat) {
+            const picked =
+              activeHashTagMatch.items[hashTagActiveIdx] ??
+              activeHashTagMatch.items[0];
+            handlePickHashTag(picked.tag);
+          }
+          return;
+        }
+      }
+
+      // Writing & formatting shortcuts (bold, italic, underline, strike, highlight, code, headings, lists, quote, tasks)
+      const shortcutAction = matchEditorShortcut(e.nativeEvent);
+      if (shortcutAction) {
+        e.preventDefault();
+        if (shortcutAction === 'select-all') {
+          e.stopPropagation();
+        }
+        executeEditorShortcut(shortcutAction);
+        return;
       }
 
       // Enter: split styled runs cleanly & continue task / bullet / ordered / quote lists
@@ -2864,11 +4588,13 @@ export function EditorCanvas({
         playTypingSound(sound, 'enter', soundVolume);
         markTypingPulse();
         setSpellPopover(null);
+        setDividerPopover(null);
         setToolbarPos(null);
         setActiveTypingCaret(null);
+        updatePendingTypingStyle(null);
 
         const rawLines = content.split('\n');
-        const prefix = parsed.raw.slice(0, parsed.bodyStart - parsed.start);
+        const { prefix, suffix } = splitParsedLineParts(parsed);
 
         if (
           (parsed.kind === 'task' ||
@@ -2911,8 +4637,8 @@ export function EditorCanvas({
         rawLines.splice(
           lineIndex,
           1,
-          prefix + beforeMd,
-          nextLinePrefix + afterMd,
+          prefix + beforeMd + suffix,
+          nextLinePrefix + afterMd + suffix,
         );
         onChange(renumberOrderedLists(rawLines.join('\n')), { discrete: true });
         focusLineAt(lineIndex + 1, 0, 0);
@@ -2952,6 +4678,7 @@ export function EditorCanvas({
         selEnd === 0
       ) {
         const lineBodyMd = runsToInlineMarkdown(currentRuns);
+        const { suffix: curSuffix } = splitParsedLineParts(parsed);
         if (
           parsed.kind === 'heading' ||
           parsed.kind === 'task' ||
@@ -2961,11 +4688,12 @@ export function EditorCanvas({
           parsed.kind === 'divider'
         ) {
           e.preventDefault();
+          setDividerPopover(null);
           playTypingSound(sound, 'backspace', soundVolume, { isRepeat: e.repeat });
           markTypingPulse();
           onChange(
             renumberOrderedLists(
-              replaceLineInContent(lineIndex, parsed.indent + lineBodyMd),
+              replaceLineInContent(lineIndex, parsed.indent + lineBodyMd + curSuffix),
             ),
             { discrete: true },
           );
@@ -2982,18 +4710,24 @@ export function EditorCanvas({
               e.preventDefault();
               playTypingSound(sound, 'backspace', soundVolume, { isRepeat: e.repeat });
               markTypingPulse();
-              const prevPrefix = prevParsed.raw.slice(
-                0,
-                prevParsed.bodyStart - prevParsed.start,
-              );
-              const prevBodyMd = prevParsed.raw.slice(
-                prevParsed.bodyStart - prevParsed.start,
-              );
-              const prevRuns = inlineMarkdownToRuns(prevBodyMd);
+              if (prevParsed.kind === 'divider') {
+                setDividerPopover(null);
+                const rawLines = content.split('\n');
+                rawLines.splice(prevIdx, 1);
+                onChange(renumberOrderedLists(rawLines.join('\n')), { discrete: true });
+                focusLineAt(prevIdx, 0, 0);
+                return;
+              }
+              const {
+                prefix: prevPrefix,
+                bodyMd: prevBodyMd,
+                suffix: prevSuffix,
+              } = splitParsedLineParts(prevParsed);
+              const prevRuns = parseBodyRuns(prevBodyMd);
               const prevPlainLen = runsToPlainText(prevRuns).length;
               const mergedMd = runsToInlineMarkdown([...prevRuns, ...currentRuns]);
               const rawLines = content.split('\n');
-              rawLines.splice(prevIdx, 2, prevPrefix + mergedMd);
+              rawLines.splice(prevIdx, 2, prevPrefix + mergedMd + prevSuffix);
               onChange(renumberOrderedLists(rawLines.join('\n')), { discrete: true });
               focusLineAt(prevIdx, prevPlainLen, prevPlainLen);
               return;
@@ -3003,10 +4737,10 @@ export function EditorCanvas({
               rawLines.splice(lineIndex, 1);
               onChange(renumberOrderedLists(rawLines.join('\n')), { discrete: true });
               const prevBodyMd = prevParsed
-                ? prevParsed.raw.slice(prevParsed.bodyStart - prevParsed.start)
+                ? splitParsedLineParts(prevParsed).bodyMd
                 : '';
               const prevPlainLen = runsToPlainText(
-                inlineMarkdownToRuns(prevBodyMd),
+                parseBodyRuns(prevBodyMd),
               ).length;
               focusLineAt(prevIdx, prevPlainLen, prevPlainLen);
               return;
@@ -3015,7 +4749,11 @@ export function EditorCanvas({
         }
       }
 
-      // ArrowUp / ArrowDown across line blocks (respecting soft-wrapped multi-line divs)
+      // ArrowUp / ArrowDown / ArrowLeft / ArrowRight across line blocks, completely skipping divider lines
+      const visibleKinds = visibleLineIndices.map(
+        (idx) => parsedLines[idx]?.kind ?? 'paragraph',
+      );
+
       if (e.key === 'ArrowUp' && !e.shiftKey && !e.metaKey && !e.altKey) {
         const elRect = el.getBoundingClientRect();
         const lineHeightPx =
@@ -3029,16 +4767,24 @@ export function EditorCanvas({
         if (onFirstVisualLine) {
           const posInVisible = visibleLineIndices.indexOf(lineIndex);
           if (posInVisible > 0) {
+            const targetVisPos = findNextNonDividerVisiblePos(
+              visibleKinds,
+              posInVisible,
+              -1,
+            );
             e.preventDefault();
+            if (targetVisPos === null) {
+              return;
+            }
             playTypingSound(sound, 'nav', soundVolume, { isRepeat: e.repeat });
             markTypingPulse();
-            const targetIdx = visibleLineIndices[posInVisible - 1];
+            const targetIdx = visibleLineIndices[targetVisPos];
             const targetParsed = parsedLines[targetIdx];
             const targetBodyMd = targetParsed
-              ? targetParsed.raw.slice(targetParsed.bodyStart - targetParsed.start)
+              ? splitParsedLineParts(targetParsed).bodyMd
               : '';
             const targetVisLen = runsToPlainText(
-              inlineMarkdownToRuns(targetBodyMd),
+              parseBodyRuns(targetBodyMd),
             ).length;
             focusLineAt(targetIdx, Math.min(selStart, targetVisLen));
             return;
@@ -3059,16 +4805,27 @@ export function EditorCanvas({
         if (onLastVisualLine) {
           const posInVisible = visibleLineIndices.indexOf(lineIndex);
           if (posInVisible !== -1 && posInVisible < visibleLineIndices.length - 1) {
+            const targetVisPos = findNextNonDividerVisiblePos(
+              visibleKinds,
+              posInVisible,
+              1,
+            );
             e.preventDefault();
             playTypingSound(sound, 'nav', soundVolume, { isRepeat: e.repeat });
             markTypingPulse();
-            const targetIdx = visibleLineIndices[posInVisible + 1];
+            if (targetVisPos === null) {
+              const nextIdx = parsedLines.length;
+              onChange(`${content}\n`, { discrete: true });
+              focusLineAt(nextIdx, 0, 0);
+              return;
+            }
+            const targetIdx = visibleLineIndices[targetVisPos];
             const targetParsed = parsedLines[targetIdx];
             const targetBodyMd = targetParsed
-              ? targetParsed.raw.slice(targetParsed.bodyStart - targetParsed.start)
+              ? splitParsedLineParts(targetParsed).bodyMd
               : '';
             const targetVisLen = runsToPlainText(
-              inlineMarkdownToRuns(targetBodyMd),
+              parseBodyRuns(targetBodyMd),
             ).length;
             focusLineAt(targetIdx, Math.min(selStart, targetVisLen));
             return;
@@ -3076,7 +4833,73 @@ export function EditorCanvas({
         }
       }
 
-      // Atomic Backspace / Delete across multi-codepoint emoji graphemes & stray zero-width spaces
+      if (
+        e.key === 'ArrowRight' &&
+        !e.shiftKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        selStart === selEnd &&
+        selStart >= plainText.length
+      ) {
+        const posInVisible = visibleLineIndices.indexOf(lineIndex);
+        if (posInVisible !== -1 && posInVisible < visibleLineIndices.length - 1) {
+          const targetVisPos = findNextNonDividerVisiblePos(
+            visibleKinds,
+            posInVisible,
+            1,
+          );
+          e.preventDefault();
+          playTypingSound(sound, 'nav', soundVolume, { isRepeat: e.repeat });
+          markTypingPulse();
+          if (targetVisPos === null) {
+            const nextIdx = parsedLines.length;
+            onChange(`${content}\n`, { discrete: true });
+            focusLineAt(nextIdx, 0, 0);
+            return;
+          }
+          const targetIdx = visibleLineIndices[targetVisPos];
+          focusLineAt(targetIdx, 0, 0);
+          return;
+        }
+      }
+
+      if (
+        e.key === 'ArrowLeft' &&
+        !e.shiftKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        selStart === 0 &&
+        selEnd === 0
+      ) {
+        const posInVisible = visibleLineIndices.indexOf(lineIndex);
+        if (posInVisible > 0) {
+          const targetVisPos = findNextNonDividerVisiblePos(
+            visibleKinds,
+            posInVisible,
+            -1,
+          );
+          e.preventDefault();
+          if (targetVisPos === null) {
+            return;
+          }
+          playTypingSound(sound, 'nav', soundVolume, { isRepeat: e.repeat });
+          markTypingPulse();
+          const targetIdx = visibleLineIndices[targetVisPos];
+          const targetParsed = parsedLines[targetIdx];
+          const targetBodyMd = targetParsed
+            ? splitParsedLineParts(targetParsed).bodyMd
+            : '';
+          const targetVisLen = runsToPlainText(
+            parseBodyRuns(targetBodyMd),
+          ).length;
+          focusLineAt(targetIdx, targetVisLen, targetVisLen);
+          return;
+        }
+      }
+
+      // Atomic Backspace / Delete across multi-codepoint emoji graphemes, atomic tags/LaTeX, & zero-width spaces
       if (
         (e.key === 'Backspace' || e.key === 'Delete') &&
         !e.shiftKey &&
@@ -3090,6 +4913,29 @@ export function EditorCanvas({
           (dir === -1 && selStart > 0) ||
           (dir === 1 && selStart < plainText.length);
         if (canStep) {
+          const atomicRange = findAtomicTokenRangeAtOffset(currentRuns, selStart, dir);
+          if (atomicRange) {
+            e.preventDefault();
+            const { prefix, suffix } = splitParsedLineParts(parsed);
+            const nextRuns = replaceVisibleRangeInRuns(
+              currentRuns,
+              atomicRange.start,
+              atomicRange.end,
+              '',
+            );
+            pendingLocalEchoesRef.current.delete(lineIndex);
+            onChange(
+              replaceLineInContent(
+                lineIndex,
+                prefix + runsToInlineMarkdown(nextRuns) + suffix,
+              ),
+              { discrete: true },
+            );
+            playTypingSound(sound, 'backspace', soundVolume, { isRepeat: e.repeat });
+            markTypingPulse();
+            focusLineAt(lineIndex, atomicRange.start, atomicRange.start);
+            return;
+          }
           const step = stepVisibleOffsetByGrapheme(plainText, selStart, dir);
           const domSel = window.getSelection();
           const focusNode = domSel?.focusNode ?? null;
@@ -3103,7 +4949,7 @@ export function EditorCanvas({
             e.preventDefault();
             const delStart = Math.min(selStart, step.nextOffset);
             const delEnd = Math.max(selStart, step.nextOffset);
-            const prefix = parsed.raw.slice(0, parsed.bodyStart - parsed.start);
+            const { prefix, suffix } = splitParsedLineParts(parsed);
             const nextRuns = replaceVisibleRangeInRuns(
               currentRuns,
               delStart,
@@ -3112,7 +4958,10 @@ export function EditorCanvas({
             );
             pendingLocalEchoesRef.current.delete(lineIndex);
             onChange(
-              replaceLineInContent(lineIndex, prefix + runsToInlineMarkdown(nextRuns)),
+              replaceLineInContent(
+                lineIndex,
+                prefix + runsToInlineMarkdown(nextRuns) + suffix,
+              ),
               { discrete: true },
             );
             playTypingSound(sound, 'backspace', soundVolume, { isRepeat: e.repeat });
@@ -3123,7 +4972,7 @@ export function EditorCanvas({
         }
       }
 
-      // Grapheme-aware ArrowLeft / ArrowRight across atomic emojis and element boundaries
+      // Grapheme-aware ArrowLeft / ArrowRight across atomic emojis, tags, LaTeX, and element boundaries
       if (
         (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
         !e.metaKey &&
@@ -3143,6 +4992,29 @@ export function EditorCanvas({
           domSel && domSel.rangeCount > 0 && domSel.anchorNode && el.contains(domSel.anchorNode)
             ? getVisibleOffsetForDomPoint(el, domSel.anchorNode, domSel.anchorOffset)
             : selStart;
+
+        const atomicRange = findAtomicTokenRangeAtOffset(currentRuns, focusVis, dir);
+        if (atomicRange) {
+          const nextTarget = dir === -1 ? atomicRange.start : atomicRange.end;
+          e.preventDefault();
+          if (!e.shiftKey && selStart === selEnd) {
+            setVisibleSelectionOffsets(el, nextTarget, nextTarget, false);
+            setActiveLineIndex(lineIndex);
+            setCaretIndex(nextTarget);
+            setSelectionRange({ start: nextTarget, end: nextTarget });
+          } else {
+            const s = Math.min(anchorVis, nextTarget);
+            const end = Math.max(anchorVis, nextTarget);
+            setVisibleSelectionOffsets(el, s, end, false);
+            setActiveLineIndex(lineIndex);
+            setCaretIndex(nextTarget);
+            setSelectionRange({ start: s, end });
+          }
+          measureActiveCaretAndSelection();
+          playTypingSound(sound, 'nav', soundVolume, { isRepeat: e.repeat });
+          markTypingPulse();
+          return;
+        }
 
         const step = stepVisibleOffsetByGrapheme(plainText, focusVis, dir);
         const onElementOrZws = Boolean(
@@ -3201,37 +5073,53 @@ export function EditorCanvas({
     },
     [
       activeEmojiMatch,
+      activeHashTagMatch,
+      activeLatexCmdMatch,
+      caretCoords.fontSizePx,
       content,
       emojiActiveIdx,
+      executeEditorShortcut,
       focusLineAt,
       handlePickEmojiSuggestion,
+      handlePickHashTag,
+      handlePickLatexCommand,
+      hashTagActiveIdx,
       isAllSelected,
+      latexCmdActiveIdx,
       markTypingPulse,
       measureActiveCaretAndSelection,
       onChange,
       parsedLines,
       replaceLineInContent,
-      runInlineToggle,
-      selectAllDocumentLines,
       sound,
       soundVolume,
       spellPopover,
       toolbarPos,
+      updatePendingTypingStyle,
       visibleLineIndices,
     ],
+  );
+
+  const handleLineKeyDownRef = useRef(handleLineKeyDown);
+  handleLineKeyDownRef.current = handleLineKeyDown;
+  const handleLineKeyDownStable = useCallback(
+    (lineIndex: number, e: React.KeyboardEvent<HTMLDivElement>) => {
+      handleLineKeyDownRef.current(lineIndex, e);
+    },
+    [],
   );
 
   // When full document (Ctrl+A) OR cross-line mouse selection is active, handle delete/replace/copy/cut/paste/format cleanly across all selected lines
   const hasCrossLineSel = isCrossLineSelection(multiSelection);
   useEffect(() => {
-    if (!isAllSelected && !hasCrossLineSel) return;
+    if (readOnly || (!isAllSelected && !hasCrossLineSel)) return;
 
     const getSelectedPlainText = () => {
       if (isAllSelected) {
         return parsedLines
           .map((p) =>
             runsToPlainText(
-              inlineMarkdownToRuns(p.raw.slice(p.bodyStart - p.start)),
+              parseBodyRuns(splitParsedLineParts(p).bodyMd),
             ),
           )
           .join('\n');
@@ -3270,33 +5158,16 @@ export function EditorCanvas({
         return;
       }
 
-      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+      const shortcutAction = matchEditorShortcut(e);
+      if (shortcutAction) {
+        e.preventDefault();
+        e.stopPropagation();
+        executeEditorShortcut(shortcutAction);
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
         const lower = e.key.toLowerCase();
-        if (lower === 'a') {
-          e.preventDefault();
-          e.stopPropagation();
-          setMultiSelection(null);
-          selectAllDocumentLines();
-          return;
-        }
-        if (lower === 'b') {
-          e.preventDefault();
-          e.stopPropagation();
-          runInlineToggle('bold');
-          return;
-        }
-        if (lower === 'i') {
-          e.preventDefault();
-          e.stopPropagation();
-          runInlineToggle('italic');
-          return;
-        }
-        if (lower === 'u') {
-          e.preventDefault();
-          e.stopPropagation();
-          runInlineToggle('underline');
-          return;
-        }
         if (lower === 'x') {
           e.preventDefault();
           e.stopPropagation();
@@ -3356,9 +5227,7 @@ export function EditorCanvas({
             const lastParsed = parsedLines[lastIdx];
             const len = lastParsed
               ? runsToPlainText(
-                  inlineMarkdownToRuns(
-                    lastParsed.raw.slice(lastParsed.bodyStart - lastParsed.start),
-                  ),
+                  parseBodyRuns(splitParsedLineParts(lastParsed).bodyMd),
                 ).length
               : 0;
             focusLineAt(lastIdx, len, len);
@@ -3454,10 +5323,8 @@ export function EditorCanvas({
           const pastedLines = normalized.split('\n');
           const targetIdx = pastedLines.length - 1;
           const lastParsed = parseMarkdownLines(pastedLines[targetIdx] ?? '')[0];
-          const bodyMd = lastParsed
-            ? lastParsed.raw.slice(lastParsed.bodyStart - lastParsed.start)
-            : '';
-          const endLen = runsToPlainText(inlineMarkdownToRuns(bodyMd)).length;
+          const bodyMd = lastParsed ? splitParsedLineParts(lastParsed).bodyMd : '';
+          const endLen = runsToPlainText(parseBodyRuns(bodyMd)).length;
           focusLineAt(targetIdx, endLen, endLen);
         } else if (multiSelection) {
           const res = replaceMultiLineRange(content, parsedLines, multiSelection, normalized);
@@ -3485,6 +5352,7 @@ export function EditorCanvas({
     activeLineIndex,
     caretIndex,
     content,
+    executeEditorShortcut,
     focusLineAt,
     hasCrossLineSel,
     isAllSelected,
@@ -3492,16 +5360,43 @@ export function EditorCanvas({
     multiSelection,
     onChange,
     onUploadImages,
+    parseBodyRuns,
     parsedLines,
-    runInlineToggle,
-    selectAllDocumentLines,
+    readOnly,
     sound,
     soundVolume,
     visibleLineIndices,
   ]);
 
+  // Fallback window listener when editor is mounted but focus sits on document.body (outside inputs/dialogs)
+  useEffect(() => {
+    if (readOnly) return;
+    const handleWindowEditorShortcut = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        if (
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          target.closest('[role="dialog"]')
+        ) {
+          return;
+        }
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      const shortcutAction = matchEditorShortcut(e);
+      if (!shortcutAction) return;
+      e.preventDefault();
+      e.stopPropagation();
+      executeEditorShortcut(shortcutAction);
+    };
+    window.addEventListener('keydown', handleWindowEditorShortcut);
+    return () => window.removeEventListener('keydown', handleWindowEditorShortcut);
+  }, [executeEditorShortcut, readOnly]);
+
   const handleSyncLineSelection = useCallback(
     (lineIndex: number, visStart: number, visEnd: number, clicked = false) => {
+      if (readOnly) return;
       const moved =
         lineIndex !== activeLineIndexRef.current ||
         visStart !== selectionRangeRef.current.start ||
@@ -3514,6 +5409,19 @@ export function EditorCanvas({
       setSelectionRange({ start: visStart, end: visEnd });
       measureActiveCaretAndSelection();
 
+      const curPending = pendingTypingStyleRef.current;
+      if (
+        clicked ||
+        visStart !== visEnd ||
+        !curPending ||
+        curPending.lineIndex !== lineIndex ||
+        curPending.offset !== visEnd
+      ) {
+        if (curPending) {
+          updatePendingTypingStyle(null);
+        }
+      }
+
       if (clicked) {
         setActiveTypingCaret(null);
       } else {
@@ -3522,8 +5430,8 @@ export function EditorCanvas({
           ? runsToPlainText(domToRuns(lineEl as unknown as DomNodeLike))
           : (() => {
               const parsed = parsedLines[lineIndex];
-              const bodyMd = parsed ? parsed.raw.slice(parsed.bodyStart - parsed.start) : '';
-              return runsToPlainText(inlineMarkdownToRuns(bodyMd));
+              const bodyMd = parsed ? splitParsedLineParts(parsed).bodyMd : '';
+              return runsToPlainText(parseBodyRuns(bodyMd));
             })();
         setActiveTypingCaret((prev) => {
           if (!prev || prev.lineIndex !== lineIndex) return null;
@@ -3534,20 +5442,42 @@ export function EditorCanvas({
         });
       }
 
-      if (clicked && visStart === visEnd && spellcheckEnabled) {
+      if (clicked && visStart === visEnd && (spellcheckEnabled || harperGrammarEnabled)) {
         const parsed = parsedLines[lineIndex];
         if (!parsed) {
           setSpellPopover(null);
           return;
         }
-        const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
-        const runs = inlineMarkdownToRuns(bodyMd);
-        const lineIssues = computeLineMisspellings(
-          runs,
-          customWordSet,
-          ignoredWordSet,
-          null,
-        );
+        const { bodyMd } = splitParsedLineParts(parsed);
+        const cache = harperCacheRef.current;
+        const cached =
+          cache.configSig === effectiveHarperConfigSig
+            ? cache.entries.get(bodyMd)
+            : undefined;
+        const rawLineIssues = cached
+          ? filterAndSortIssues(
+              cached.issues,
+              cached.excludedRanges,
+              customWordSet,
+              ignoredWordSet,
+              null,
+            )
+          : spellcheckEnabled || harperGrammarEnabled
+            ? computeSyncLintIssues(parseBodyRuns(bodyMd), {
+                customWords: customWordSet,
+                ignoredWords: ignoredWordSet,
+                activeCaretInLine: null,
+                spellcheckEnabled,
+                grammarEnabled: harperGrammarEnabled,
+                lintConfig: effectiveHarperLintConfig,
+              })
+            : [];
+        const lineIssues = rawLineIssues.filter((issue) => {
+          if (ignoredIssueSet.has(issue.id)) return false;
+          if (issue.severity === 'spelling' && !spellcheckEnabled) return false;
+          if (issue.severity === 'grammar' && !harperGrammarEnabled) return false;
+          return true;
+        });
         const clickedIssue = lineIssues.find(
           (issue) => visStart >= issue.start && visStart <= issue.end,
         );
@@ -3562,17 +5492,25 @@ export function EditorCanvas({
     },
     [
       customWordSet,
+      effectiveHarperConfigSig,
+      effectiveHarperLintConfig,
+      harperGrammarEnabled,
+      ignoredIssueSet,
       ignoredWordSet,
       markTypingPulse,
       measureActiveCaretAndSelection,
       openPopoverForIssue,
+      parseBodyRuns,
       parsedLines,
+      readOnly,
       spellcheckEnabled,
+      updatePendingTypingStyle,
     ],
   );
 
   const handleToggleTask = useCallback(
     (parsed: ParsedLine) => {
+      if (readOnly) return;
       const updated = toggleTaskCheckboxAtLine(content, parsed.start, parsed.end);
       if (updated !== null) {
         onChange(updated, { discrete: true });
@@ -3580,7 +5518,7 @@ export function EditorCanvas({
         setSpellPopover(null);
       }
     },
-    [content, onChange, sound, soundVolume],
+    [content, onChange, readOnly, sound, soundVolume],
   );
 
   const handleToggleFold = useCallback((lineIndex: number) => {
@@ -3596,44 +5534,524 @@ export function EditorCanvas({
     setToolbarPos(null);
   }, []);
 
-  const handleAcceptSuggestion = (replacement: string) => {
-    if (!spellPopover) return;
+  const handleAcceptSuggestion = (suggestion: HarperSuggestion) => {
+    if (readOnly || !spellPopover) return;
     const { lineIndex, issue } = spellPopover;
     const parsed = parsedLines[lineIndex];
     if (!parsed) return;
-    const prefix = parsed.raw.slice(0, parsed.bodyStart - parsed.start);
-    const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
-    const runs = inlineMarkdownToRuns(bodyMd);
-    const nextRuns = replaceVisibleRangeInRuns(
-      runs,
-      issue.start,
-      issue.end,
-      replacement,
-    );
-    const nextCaret = issue.start + replacement.length;
+    const { prefix, bodyMd, suffix } = splitParsedLineParts(parsed);
+    const runs = parseBodyRuns(bodyMd);
+    const plain = runsToPlainText(runs);
+
+    let nextRuns: StyledRun[];
+    let nextCaret: number;
+    if (suggestion.kind === 'insert_after') {
+      nextRuns = replaceVisibleRangeInRuns(
+        runs,
+        issue.end,
+        issue.end,
+        suggestion.text,
+      );
+      nextCaret = issue.end + suggestion.text.length;
+    } else if (suggestion.kind === 'remove') {
+      const beforeEndsSpace = issue.start > 0 && plain[issue.start - 1] === ' ';
+      const afterStartsSpace = plain[issue.end] === ' ';
+      const removeEnd =
+        beforeEndsSpace && afterStartsSpace ? issue.end + 1 : issue.end;
+      nextRuns = replaceVisibleRangeInRuns(runs, issue.start, removeEnd, '');
+      nextCaret = issue.start;
+    } else {
+      nextRuns = replaceVisibleRangeInRuns(
+        runs,
+        issue.start,
+        issue.end,
+        suggestion.text,
+      );
+      nextCaret = issue.start + suggestion.text.length;
+    }
+
     setSpellPopover(null);
     setActiveTypingCaret(null);
+    pendingLocalEchoesRef.current.delete(lineIndex);
     playTypingSound(sound, 'char', soundVolume);
-    onChange(replaceLineInContent(lineIndex, prefix + runsToInlineMarkdown(nextRuns)), {
+    onChange(replaceLineInContent(lineIndex, prefix + runsToInlineMarkdown(nextRuns) + suffix), {
       discrete: true,
     });
     focusLineAt(lineIndex, nextCaret, nextCaret);
   };
 
   const handleAddToDictionary = () => {
-    if (!spellPopover) return;
+    if (readOnly || !spellPopover) return;
     onAddCustomWord(spellPopover.issue.normalized);
     setSpellPopover(null);
   };
 
   const handleIgnoreWord = () => {
-    if (!spellPopover) return;
-    const normalized = spellPopover.issue.normalized;
-    setIgnoredWords((prev) =>
-      prev.includes(normalized) ? prev : [...prev, normalized],
+    if (readOnly || !spellPopover) return;
+    const { lineIndex, issue } = spellPopover;
+    if (issue.severity === 'spelling' && issue.normalized) {
+      setIgnoredWords((prev) =>
+        prev.includes(issue.normalized) ? prev : [...prev, issue.normalized],
+      );
+    }
+    setIgnoredIssueIds((prev) =>
+      prev.includes(issue.id) ? prev : [...prev, issue.id],
     );
+    const parsed = parsedLines[lineIndex];
+    if (parsed) {
+      const { bodyMd } = splitParsedLineParts(parsed);
+      const runs = parseBodyRuns(bodyMd);
+      void harperEngine.ignoreIssueInContext(runs, issue).then(() => {
+        harperCacheRef.current.entries.clear();
+        setHarperResultNonce((n) => n + 1);
+      });
+    }
     setSpellPopover(null);
   };
+
+  const handleCommitLatex = useCallback(
+    (rawTex: string, displayMode: boolean) => {
+      if (readOnly || !latexComposer) return;
+      const { lineIndex, start, end, isEditing } = latexComposer;
+      const trimmed = rawTex.trim();
+      setLatexComposer(null);
+      const parsed = parsedLines[lineIndex];
+      if (!parsed) return;
+      const { prefix, bodyMd, suffix } = splitParsedLineParts(parsed);
+      const runs = parseBodyRuns(bodyMd);
+      if (!trimmed) {
+        if (isEditing) {
+          const nextRuns = replaceVisibleRangeInRuns(runs, start, end, '');
+          pendingLocalEchoesRef.current.delete(lineIndex);
+          onChange(
+            renumberOrderedLists(
+              replaceLineInContent(lineIndex, prefix + runsToInlineMarkdown(nextRuns) + suffix),
+            ),
+            { discrete: true },
+          );
+        }
+        focusLineAt(lineIndex, start, start);
+        return;
+      }
+      const firstSplit = splitRunsAt(runs, start);
+      const secondSplit = splitRunsAt(firstSplit.out, end);
+      const before = secondSplit.out.slice(0, firstSplit.index);
+      const after = secondSplit.out.slice(secondSplit.index);
+      const afterPlain = runsToPlainText(after);
+      const needsSpace = !isEditing && !afterPlain.startsWith(' ');
+      const latexRun: StyledRun = {
+        text: trimmed,
+        latex: true,
+        ...(displayMode ? { latexDisplay: true } : {}),
+      };
+      const inserted: StyledRun[] = needsSpace
+        ? [latexRun, { text: ' ' }]
+        : [latexRun];
+      const nextRuns = [...before, ...inserted, ...after];
+      const nextCaret = start + trimmed.length + (needsSpace ? 1 : 0);
+      pendingLocalEchoesRef.current.delete(lineIndex);
+      playTypingSound(sound, 'char', soundVolume);
+      markTypingPulse();
+      onChange(
+        renumberOrderedLists(
+          replaceLineInContent(lineIndex, prefix + runsToInlineMarkdown(nextRuns) + suffix),
+        ),
+        { discrete: true },
+      );
+      focusLineAt(lineIndex, nextCaret, nextCaret);
+    },
+    [
+      focusLineAt,
+      latexComposer,
+      markTypingPulse,
+      onChange,
+      parseBodyRuns,
+      parsedLines,
+      readOnly,
+      replaceLineInContent,
+      sound,
+      soundVolume,
+    ],
+  );
+
+  const handleToolbarTag = useCallback(() => {
+    if (readOnly || !activeParsedLine) return;
+    const { s, e, runs: liveRuns } = getLiveActiveSelection();
+    const plainSlice = runsToPlainText(liveRuns).slice(s, e);
+    const clean = normalizeTagText(plainSlice);
+    if (s < e && clean) {
+      const { prefix, suffix } = splitParsedLineParts(activeParsedLine);
+      const firstSplit = splitRunsAt(liveRuns, s);
+      const secondSplit = splitRunsAt(firstSplit.out, e);
+      const before = secondSplit.out.slice(0, firstSplit.index);
+      const after = secondSplit.out.slice(secondSplit.index);
+      const selectedRuns = secondSplit.out.slice(firstSplit.index, secondSplit.index);
+      const isAlreadyTag =
+        selectedRuns.length > 0 && selectedRuns.every((run) => Boolean(run.tag));
+      const nextRuns = isAlreadyTag
+        ? [...before, { text: plainSlice }, ...after]
+        : [...before, { text: clean, tag: true }, ...after];
+      const nextCaret = s + (isAlreadyTag ? plainSlice.length : clean.length);
+      pendingLocalEchoesRef.current.delete(activeLineIndex);
+      onChange(
+        renumberOrderedLists(
+          replaceLineInContent(activeLineIndex, prefix + runsToInlineMarkdown(nextRuns) + suffix),
+        ),
+        { discrete: true },
+      );
+      playTypingSound(sound, 'char', soundVolume);
+      markTypingPulse();
+      focusLineAt(activeLineIndex, nextCaret, nextCaret);
+      return;
+    }
+    focusLineAt(activeLineIndex, s, e);
+  }, [
+    activeLineIndex,
+    activeParsedLine,
+    focusLineAt,
+    getLiveActiveSelection,
+    markTypingPulse,
+    onChange,
+    readOnly,
+    replaceLineInContent,
+    sound,
+    soundVolume,
+  ]);
+
+  const handleToolbarLatex = useCallback(() => {
+    if (readOnly || !activeParsedLine || !latexEnabled) return;
+    const { s, e, runs: liveRuns } = getLiveActiveSelection();
+    const plainSlice = runsToPlainText(liveRuns).slice(s, e).trim();
+    const parsedSlots = plainSlice ? parseLatexToSlotEditorState(plainSlice) : null;
+    const defaultTmpl = !plainSlice ? getLatexSlotTemplate('frac') : null;
+    const coords = getPopoverCoordsForLineOffset(activeLineIndex, s, 400);
+    setToolbarPos(null);
+    if (parsedSlots) {
+      const tmpl = getLatexSlotTemplate(parsedSlots.templateId);
+      setLatexComposer({
+        lineIndex: activeLineIndex,
+        start: s,
+        end: e,
+        tex: plainSlice,
+        displayMode: false,
+        activeGroupIdx: 0,
+        mode: 'visual',
+        slotTemplateId: parsedSlots.templateId,
+        slotValues: parsedSlots.values,
+        activeSlotKey: tmpl?.fields[0]?.key ?? null,
+        top: coords.top,
+        left: coords.left,
+      });
+    } else if (defaultTmpl) {
+      setLatexComposer({
+        lineIndex: activeLineIndex,
+        start: s,
+        end: e,
+        tex: defaultTmpl.buildTex({}),
+        displayMode: false,
+        activeGroupIdx: 0,
+        mode: 'visual',
+        slotTemplateId: defaultTmpl.id,
+        slotValues: {},
+        activeSlotKey: defaultTmpl.fields[0]?.key ?? null,
+        top: coords.top,
+        left: coords.left,
+      });
+    } else {
+      setLatexComposer({
+        lineIndex: activeLineIndex,
+        start: s,
+        end: e,
+        tex: plainSlice,
+        displayMode: false,
+        activeGroupIdx: 0,
+        mode: 'raw',
+        slotTemplateId: null,
+        slotValues: {},
+        activeSlotKey: null,
+        top: coords.top,
+        left: coords.left,
+      });
+    }
+  }, [
+    activeLineIndex,
+    activeParsedLine,
+    getLiveActiveSelection,
+    getPopoverCoordsForLineOffset,
+    latexEnabled,
+    readOnly,
+  ]);
+
+  const handleClickLatexSpan = useCallback(
+    (
+      lineIndex: number,
+      targetEl: HTMLElement,
+      tex: string,
+      displayMode: boolean,
+      startOffset: number,
+      endOffset: number,
+    ) => {
+      if (readOnly) return;
+      const container = containerRef.current;
+      let top = caretCoords.top + caretCoords.lineHeight + 8;
+      let left = 0;
+      if (container) {
+        const containerRect = container.getBoundingClientRect();
+        const rect = targetEl.getBoundingClientRect();
+        top = rect.bottom - containerRect.top + 8;
+        left = Math.max(
+          0,
+          Math.min(
+            rect.left - containerRect.left,
+            Math.max(0, containerRect.width - 400),
+          ),
+        );
+      }
+      const parsedSlots = parseLatexToSlotEditorState(tex);
+      const tmpl = parsedSlots ? getLatexSlotTemplate(parsedSlots.templateId) : null;
+      setSpellPopover(null);
+      setToolbarPos(null);
+      setActiveLineIndex(lineIndex);
+      setCaretIndex(endOffset);
+      setSelectionRange({ start: endOffset, end: endOffset });
+      setLatexComposer({
+        lineIndex,
+        start: startOffset,
+        end: endOffset,
+        tex,
+        displayMode,
+        isEditing: true,
+        activeGroupIdx: 0,
+        mode: parsedSlots ? 'visual' : 'raw',
+        slotTemplateId: parsedSlots ? parsedSlots.templateId : null,
+        slotValues: parsedSlots ? parsedSlots.values : {},
+        activeSlotKey: tmpl?.fields[0]?.key ?? null,
+        top,
+        left,
+      });
+    },
+    [caretCoords.lineHeight, caretCoords.top, readOnly],
+  );
+
+  const handleClickDivider = useCallback((lineIndex: number, rect: DOMRect) => {
+    if (readOnly) return;
+    setDividerPopover((prev) => {
+      if (prev && prev.lineIndex === lineIndex) {
+        return null;
+      }
+      const approxWidth = Math.min(340, Math.max(240, window.innerWidth - 24));
+      const centerX = rect.left + rect.width / 2;
+      const minLeft = 12;
+      const maxLeft = Math.max(minLeft, window.innerWidth - approxWidth - 12);
+      const left = Math.min(Math.max(minLeft, centerX - approxWidth / 2), maxLeft);
+      const placeBelow = rect.top < 168;
+      return {
+        lineIndex,
+        left,
+        placement: placeBelow ? 'below' : 'above',
+        ...(placeBelow
+          ? { top: Math.min(window.innerHeight - 168, rect.bottom + 10) }
+          : { bottom: Math.max(12, window.innerHeight - rect.top + 10) }),
+      };
+    });
+    setSpellPopover(null);
+    setLatexComposer(null);
+    setToolbarPos(null);
+    setIsAllSelected(false);
+  }, [readOnly]);
+
+  const handleSelectDividerStyle = useCallback(
+    (nextStyle: DividerStyle) => {
+      if (!dividerPopover) return;
+      const target = parsedLines[dividerPopover.lineIndex];
+      if (!target || target.kind !== 'divider') return;
+      const nextRaw = formatDividerLine({
+        baseMarker: target.dividerBase ?? '--',
+        style: nextStyle,
+        color: target.dividerColor,
+      });
+      onChange(replaceLineInContent(dividerPopover.lineIndex, nextRaw), {
+        discrete: true,
+      });
+    },
+    [dividerPopover, onChange, parsedLines, replaceLineInContent],
+  );
+
+  const handleSelectDividerColor = useCallback(
+    (nextColor: string | undefined) => {
+      if (!dividerPopover) return;
+      const target = parsedLines[dividerPopover.lineIndex];
+      if (!target || target.kind !== 'divider') return;
+      const nextRaw = formatDividerLine({
+        baseMarker: target.dividerBase ?? '--',
+        style: target.dividerStyle ?? 'solid',
+        color: nextColor,
+      });
+      onChange(replaceLineInContent(dividerPopover.lineIndex, nextRaw), {
+        discrete: true,
+      });
+    },
+    [dividerPopover, onChange, parsedLines, replaceLineInContent],
+  );
+
+  const handleRemoveDivider = useCallback(() => {
+    if (!dividerPopover) return;
+    const result = removeDividerLineFromLines(
+      content.split('\n'),
+      dividerPopover.lineIndex,
+    );
+    if (!result) return;
+    setDividerPopover(null);
+    playTypingSound(sound, 'backspace', soundVolume);
+    markTypingPulse();
+    onChange(renumberOrderedLists(result.nextLines.join('\n')), {
+      discrete: true,
+    });
+    focusLineAt(result.focusLineIndex, 0, 0);
+  }, [
+    content,
+    dividerPopover,
+    focusLineAt,
+    markTypingPulse,
+    onChange,
+    sound,
+    soundVolume,
+  ]);
+
+  // Ref-backed stable callbacks for memoized LineBlock so untouched lines never execute stale closures after box/image/other-line edits
+  const handleDomInputRef = useRef(handleDomInput);
+  handleDomInputRef.current = handleDomInput;
+  const handleDomInputStable = useCallback(
+    (lineIndex: number, el: HTMLDivElement) => {
+      handleDomInputRef.current(lineIndex, el);
+    },
+    [],
+  );
+
+  const handleLineMouseDownRef = useRef(handleLineMouseDown);
+  handleLineMouseDownRef.current = handleLineMouseDown;
+  const handleLineMouseDownStable = useCallback(
+    (lineIndex: number, e: React.MouseEvent<HTMLDivElement>) => {
+      handleLineMouseDownRef.current(lineIndex, e);
+    },
+    [],
+  );
+
+  const handlePastePlainTextRef = useRef(handlePastePlainText);
+  handlePastePlainTextRef.current = handlePastePlainText;
+  const handlePastePlainTextStable = useCallback(
+    (lineIndex: number, text: string, el: HTMLDivElement) => {
+      handlePastePlainTextRef.current(lineIndex, text, el);
+    },
+    [],
+  );
+
+  const handleSyncLineSelectionRef = useRef(handleSyncLineSelection);
+  handleSyncLineSelectionRef.current = handleSyncLineSelection;
+  const handleSyncLineSelectionStable = useCallback(
+    (lineIndex: number, visStart: number, visEnd: number, clicked?: boolean) => {
+      handleSyncLineSelectionRef.current(lineIndex, visStart, visEnd, clicked);
+    },
+    [],
+  );
+
+  const handleToggleTaskRef = useRef(handleToggleTask);
+  handleToggleTaskRef.current = handleToggleTask;
+  const handleToggleTaskStable = useCallback((parsedLine: ParsedLine) => {
+    handleToggleTaskRef.current(parsedLine);
+  }, []);
+
+  const handleToggleFoldRef = useRef(handleToggleFold);
+  handleToggleFoldRef.current = handleToggleFold;
+  const handleToggleFoldStable = useCallback((lineIndex: number) => {
+    handleToggleFoldRef.current(lineIndex);
+  }, []);
+
+  const measureActiveCaretRef = useRef(measureActiveCaretAndSelection);
+  measureActiveCaretRef.current = measureActiveCaretAndSelection;
+  const measureActiveCaretStable = useCallback(() => {
+    measureActiveCaretRef.current();
+  }, []);
+
+  const handleClickLatexSpanRef = useRef(handleClickLatexSpan);
+  handleClickLatexSpanRef.current = handleClickLatexSpan;
+  const handleClickLatexSpanStable = useCallback(
+    (
+      lineIndex: number,
+      targetEl: HTMLElement,
+      tex: string,
+      displayMode: boolean,
+      startOffset: number,
+      endOffset: number,
+    ) => {
+      handleClickLatexSpanRef.current(
+        lineIndex,
+        targetEl,
+        tex,
+        displayMode,
+        startOffset,
+        endOffset,
+      );
+    },
+    [],
+  );
+
+  const handleClickDividerRef = useRef(handleClickDivider);
+  handleClickDividerRef.current = handleClickDivider;
+  const handleClickDividerStable = useCallback(
+    (lineIndex: number, rect: DOMRect) => {
+      handleClickDividerRef.current(lineIndex, rect);
+    },
+    [],
+  );
+
+  const handleFocusLineStable = useCallback((idx: number, s: number, e: number) => {
+    pendingSelectionRef.current = null;
+    markTypingPulse();
+    setActiveLineIndex(idx);
+    setIsFocused(true);
+    setCaretIndex(e);
+    setSelectionRange({ start: s, end: e });
+    measureActiveCaretRef.current();
+  }, [markTypingPulse]);
+
+  const blurLineStateRef = useRef({
+    activeLineIndex,
+    multiSelection,
+    isAllSelected,
+  });
+  blurLineStateRef.current = {
+    activeLineIndex,
+    multiSelection,
+    isAllSelected,
+  };
+  const handleBlurLineStable = useCallback(
+    (idx: number) => {
+      setActiveTypingCaret((prev) =>
+        prev && prev.lineIndex === idx ? null : prev,
+      );
+      if (pendingTypingStyleRef.current?.lineIndex === idx) {
+        updatePendingTypingStyle(null);
+      }
+      const snap = blurLineStateRef.current;
+      if (
+        snap.activeLineIndex === idx &&
+        !isCrossLineSelection(snap.multiSelection) &&
+        !snap.isAllSelected &&
+        !hasOpenOverlayRef.current
+      ) {
+        setIsFocused(false);
+        setToolbarPos(null);
+      }
+    },
+    [updatePendingTypingStyle],
+  );
+
+  const onSearchTagRef = useRef(onSearchTag);
+  onSearchTagRef.current = onSearchTag;
+  const handleClickTagStable = useCallback((tag: string) => {
+    onSearchTagRef.current?.(tag);
+  }, []);
 
   const hasSelection =
     isAllSelected ||
@@ -3688,8 +6106,9 @@ export function EditorCanvas({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -4 }}
       transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-      className={`relative flex-1 pb-[36vh] ${dyslexicMode ? 'neuron-dyslexic' : ''}`}
+      className={`relative w-full min-w-0 flex-1 pb-[36vh] ${dyslexicMode ? 'neuron-dyslexic' : ''}`}
       onDragOver={(e) => {
+        if (readOnly) return;
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault();
           setIsDraggingImage(true);
@@ -3707,6 +6126,7 @@ export function EditorCanvas({
         }
       }}
       onDrop={(e) => {
+        if (readOnly) return;
         setIsDraggingImage(false);
         if (dragWatchdogRef.current !== null) {
           window.clearTimeout(dragWatchdogRef.current);
@@ -3727,6 +6147,7 @@ export function EditorCanvas({
         }
       }}
       onPaste={(e) => {
+        if (readOnly) return;
         const items = e.clipboardData?.items;
         const pastedFiles: File[] = [];
         if (items) {
@@ -3769,10 +6190,8 @@ export function EditorCanvas({
             const pastedLines = normalized.split('\n');
             const targetIdx = pastedLines.length - 1;
             const lastParsed = parseMarkdownLines(pastedLines[targetIdx] ?? '')[0];
-            const bodyMd = lastParsed
-              ? lastParsed.raw.slice(lastParsed.bodyStart - lastParsed.start)
-              : '';
-            const endLen = runsToPlainText(inlineMarkdownToRuns(bodyMd)).length;
+            const bodyMd = lastParsed ? splitParsedLineParts(lastParsed).bodyMd : '';
+            const endLen = runsToPlainText(parseBodyRuns(bodyMd)).length;
             focusLineAt(targetIdx, endLen, endLen);
           }
         }
@@ -3782,7 +6201,7 @@ export function EditorCanvas({
         const allPlain = parsedLines
           .map((p) =>
             runsToPlainText(
-              inlineMarkdownToRuns(p.raw.slice(p.bodyStart - p.start)),
+              parseBodyRuns(splitParsedLineParts(p).bodyMd),
             ),
           )
           .join('\n');
@@ -3790,12 +6209,13 @@ export function EditorCanvas({
         e.preventDefault();
       }}
       onMouseDown={(e) => {
+        if (readOnly) return;
         // Prevent blur+refocus blink of JewelCrest when clicking empty canvas or non-interactive areas
         const target = e.target as HTMLElement | null;
         if (
           target &&
           !target.closest(
-            'button, input, textarea, img, [data-line-editor], [role="dialog"], [role="listbox"], [role="toolbar"]',
+            'button, input, textarea, img, [data-line-editor], [contenteditable="true"], [data-box-cell-line], [role="dialog"], [role="listbox"], [role="toolbar"]',
           )
         ) {
           e.preventDefault();
@@ -3807,15 +6227,20 @@ export function EditorCanvas({
         }
       }}
       onClick={() => {
+        if (readOnly) return;
         if (Date.now() - justFinishedCrossDragRef.current < 260) {
           return;
         }
         const lastVisible = visibleLineIndices[visibleLineIndices.length - 1] ?? 0;
         const lastParsed = parsedLines[lastVisible];
-        const bodyMd = lastParsed
-          ? lastParsed.raw.slice(lastParsed.bodyStart - lastParsed.start)
-          : '';
-        const visLen = runsToPlainText(inlineMarkdownToRuns(bodyMd)).length;
+        if (lastParsed?.kind === 'divider') {
+          const nextIdx = parsedLines.length;
+          onChange(`${content}\n`, { discrete: true });
+          focusLineAt(nextIdx, 0, 0);
+          return;
+        }
+        const bodyMd = lastParsed ? splitParsedLineParts(lastParsed).bodyMd : '';
+        const visLen = runsToPlainText(parseBodyRuns(bodyMd)).length;
         focusLineAt(lastVisible, visLen, visLen);
       }}
     >
@@ -3866,36 +6291,57 @@ export function EditorCanvas({
       <div
         ref={containerRef}
         data-all-selected={isAllSelected ? 'true' : 'false'}
-        className="relative flex w-full flex-col"
+        data-active-formats={formatTypingStyleAttribute(
+          pendingTypingStyle && pendingTypingStyle.lineIndex === activeLineIndex
+            ? pendingTypingStyle.style
+            : null,
+        )}
+        className="relative flex w-full min-w-0 flex-col"
         style={{ fontFamily: 'var(--neuron-font)' }}
       >
-        {/* Single Persistent JewelCrest — glides seamlessly across lines, never unmounts/blinks on click */}
-        <div
-          aria-hidden="true"
-          data-testid="jewel-crest"
-          data-typing={isTyping ? 'true' : 'false'}
-          className="neuron-crest-glide pointer-events-none absolute top-0 left-0 z-20 flex items-center justify-center"
-          style={{
-            width: '3px',
-            height: `${caretCoords.height}px`,
-            opacity:
-              isFocused && !hasSelection && visibleLineIndices.includes(activeLineIndex)
-                ? 1
-                : 0,
-            transform: `translate3d(${caretCoords.left}px, ${caretCoords.top}px, 0)`,
-          }}
-        >
-          <JewelCrest
-            isTyping={isTyping}
-            isFocused={
-              isFocused && !hasSelection && visibleLineIndices.includes(activeLineIndex)
-            }
-          />
-        </div>
+        {/* Single Persistent JewelCrest — glides seamlessly across lines, scales with UI & text size */}
+        {!readOnly && (
+          <div
+            aria-hidden="true"
+            data-testid="jewel-crest"
+            data-typing={isTyping ? 'true' : 'false'}
+            data-crest-width={String(caretCoords.crestWidth)}
+            data-crest-height={String(caretCoords.height)}
+            className="neuron-crest-glide pointer-events-none absolute top-0 left-0 z-20 flex items-center justify-center"
+            style={{
+              width: `${caretCoords.crestWidth}px`,
+              height: `${caretCoords.height}px`,
+              opacity:
+                isFocused &&
+                !hasSelection &&
+                !dividerPopover &&
+                !latexComposer &&
+                activeParsedLine?.kind !== 'divider' &&
+                visibleLineIndices.includes(activeLineIndex)
+                  ? 1
+                  : 0,
+              transform: `translate3d(${caretCoords.left}px, ${caretCoords.top}px, 0)`,
+            }}
+          >
+            <JewelCrest
+              isTyping={isTyping}
+              isFocused={
+                isFocused &&
+                !hasSelection &&
+                !dividerPopover &&
+                !latexComposer &&
+                activeParsedLine?.kind !== 'divider' &&
+                visibleLineIndices.includes(activeLineIndex)
+              }
+              widthPx={caretCoords.crestWidth}
+              pulseNonce={crestPulseNonce}
+            />
+          </div>
+        )}
 
         {blocks.map((block) => {
           const anchorLine =
-            block.type === 'box' || block.type === 'pixel'
+            block.type === 'box' || block.type === 'pixel' || block.type === 'album'
               ? block.startLineIndex
               : block.lineIndex;
           if (foldInfo.hiddenIndices.has(anchorLine)) {
@@ -3903,13 +6349,27 @@ export function EditorCanvas({
           }
 
           if (block.type === 'image') {
+            const resolved = imageMap.get(block.imageId);
+            const singleItem: ResolvedAlbumItem[] = [
+              {
+                imageId: block.imageId,
+                alt: block.alt,
+                image: resolved,
+              },
+            ];
             return (
               <InlineImageBlock
                 key={block.id}
-                imageId={block.imageId}
-                alt={block.alt}
-                image={imageMap.get(block.imageId)}
-                onInspect={(img) => setLightboxImage(img)}
+                items={singleItem}
+                readOnly={readOnly}
+                onInspect={(idx) =>
+                  setLightboxTarget({
+                    anchorLineIndex: block.lineIndex,
+                    anchorImageId: block.imageId,
+                    initialIndex: idx,
+                    fallbackImage: resolved,
+                  })
+                }
                 onRename={onRenameImage}
                 onMediaLoad={measureActiveCaretAndSelection}
                 onRemove={() => {
@@ -3924,6 +6384,46 @@ export function EditorCanvas({
             );
           }
 
+          if (block.type === 'album') {
+            const resolvedItems: ResolvedAlbumItem[] = block.items.map((it) => ({
+              imageId: it.imageId,
+              alt: it.alt,
+              image: imageMap.get(it.imageId),
+            }));
+            return (
+              <InlineImageBlock
+                key={block.id}
+                items={resolvedItems}
+                readOnly={readOnly}
+                onInspect={(idx) =>
+                  setLightboxTarget({
+                    anchorLineIndex: block.startLineIndex,
+                    anchorImageId:
+                      block.items[idx]?.imageId ?? block.items[0]?.imageId ?? '',
+                    initialIndex: idx,
+                    fallbackImage:
+                      resolvedItems[idx]?.image ?? resolvedItems[0]?.image,
+                  })
+                }
+                onRename={onRenameImage}
+                onMediaLoad={measureActiveCaretAndSelection}
+                onRemove={() => {
+                  const rawLines = content.split('\n');
+                  rawLines.splice(
+                    block.startLineIndex,
+                    block.endLineIndex - block.startLineIndex + 1,
+                  );
+                  const nextText = renumberOrderedLists(
+                    rawLines.length > 0 ? rawLines.join('\n') : '',
+                  );
+                  onChange(nextText, { discrete: true });
+                  const focusIdx = Math.max(0, block.startLineIndex - 1);
+                  focusLineAt(focusIdx, 0, 0);
+                }}
+              />
+            );
+          }
+
           if (block.type === 'pixel') {
             return (
               <PixelCanvasBlock
@@ -3931,6 +6431,7 @@ export function EditorCanvas({
                 blockId={block.id}
                 data={block.pixelData}
                 palette={palette}
+                readOnly={readOnly}
                 onChangeData={(nextData) => {
                   const serialized = serializePixelCanvas(nextData);
                   const nextContent =
@@ -3958,14 +6459,21 @@ export function EditorCanvas({
 
           if (block.type === 'box') {
             return (
-              <div key={block.id} data-box-end={block.end}>
+              <div key={block.id} data-box-end={block.end} className="w-full min-w-0">
                 <TableBoxBlock
                   blockId={block.id}
                   rows={block.rows}
+                  colWidths={block.colWidths}
+                  blurredCols={block.blurredCols}
                   sound={sound}
                   soundVolume={soundVolume}
-                  onChangeRows={(nextRows, opts) => {
-                    const serialized = serializeBoxRows(nextRows);
+                  palette={palette}
+                  availableFonts={availableFonts}
+                  emojiVendor={emojiVendor}
+                  latexEnabled={latexEnabled}
+                  readOnly={readOnly}
+                  onChangeRows={(nextRows, nextMeta, opts) => {
+                    const serialized = serializeBoxRows(nextRows, nextMeta);
                     const nextContent =
                       content.slice(0, block.start) +
                       serialized +
@@ -3990,6 +6498,19 @@ export function EditorCanvas({
                     const focusIdx = Math.max(0, block.startLineIndex - 1);
                     focusLineAt(focusIdx, 0, 0);
                   }}
+                  onExitBelow={() => {
+                    const rawLines = content.split('\n');
+                    const targetIdx = block.endLineIndex + 1;
+                    if (targetIdx < rawLines.length) {
+                      focusLineAt(targetIdx, 0, 0);
+                      return;
+                    }
+                    rawLines.push('');
+                    onChange(renumberOrderedLists(rawLines.join('\n')), {
+                      discrete: true,
+                    });
+                    focusLineAt(targetIdx, 0, 0);
+                  }}
                 />
               </div>
             );
@@ -3997,7 +6518,7 @@ export function EditorCanvas({
 
           const parsed = parsedLines[block.lineIndex];
           if (!parsed) return null;
-          const bodyText = parsed.raw.slice(parsed.bodyStart - parsed.start);
+          const { bodyMd: bodyText } = splitParsedLineParts(parsed);
           const isLineActive = activeLineIndex === block.lineIndex;
           const inMultiSelection = Boolean(
             multiNorm &&
@@ -4016,66 +6537,68 @@ export function EditorCanvas({
               inMultiSelection={inMultiSelection}
               isCollapsed={collapsedHeaders.has(block.lineIndex)}
               hiddenUnderHeaderCount={foldInfo.hiddenCounts.get(block.lineIndex) ?? 0}
+              readOnly={readOnly}
               dyslexicMode={dyslexicMode}
               emojiVendor={emojiVendor}
+              latexEnabled={latexEnabled}
               uiSize={uiSize}
               textSize={textSize}
               lineSpacing={lineSpacing}
               textWidth={textWidth}
               lineGapPx={activeLineSpacing.lineGapPx}
+              lineIssues={lineIssuesMap.get(block.lineIndex) ?? EMPTY_ISSUES}
+              layoutSignature={layoutSignature}
               resolveEmoji={resolveEmoji}
+              resolveFont={resolveFont}
               pendingSelectionRef={pendingSelectionRef}
               consumeLocalEcho={consumeLocalEcho}
               registerEditable={registerEditable}
-              onFocusLine={(idx, s, e) => {
-                pendingSelectionRef.current = null;
-                markTypingPulse();
-                setActiveLineIndex(idx);
-                setIsFocused(true);
-                setCaretIndex(e);
-                setSelectionRange({ start: s, end: e });
-                measureActiveCaretAndSelection();
-              }}
-              onBlurLine={(idx) => {
-                setActiveTypingCaret((prev) =>
-                  prev && prev.lineIndex === idx ? null : prev,
-                );
-                if (activeLineIndex === idx && !isCrossLineSelection(multiSelection) && !isAllSelected) {
-                  setIsFocused(false);
-                  setToolbarPos(null);
-                }
-              }}
-              onDomInput={handleDomInput}
-              onLineKeyDown={handleLineKeyDown}
-              onLineMouseDown={handleLineMouseDown}
-              onPastePlainText={handlePastePlainText}
-              onSyncLineSelection={handleSyncLineSelection}
-              onToggleTask={handleToggleTask}
-              onToggleFold={handleToggleFold}
-              onMeasureActive={measureActiveCaretAndSelection}
+              onFocusLine={handleFocusLineStable}
+              onBlurLine={handleBlurLineStable}
+              onDomInput={handleDomInputStable}
+              onLineKeyDown={handleLineKeyDownStable}
+              onLineMouseDown={handleLineMouseDownStable}
+              onPastePlainText={handlePastePlainTextStable}
+              onSyncLineSelection={handleSyncLineSelectionStable}
+              onToggleTask={handleToggleTaskStable}
+              onToggleFold={handleToggleFoldStable}
+              onMeasureActive={measureActiveCaretStable}
+              onClickTag={handleClickTagStable}
+              onClickLatex={handleClickLatexSpanStable}
+              isDividerSelected={dividerPopover?.lineIndex === block.lineIndex}
+              onClickDivider={handleClickDividerStable}
             />
           );
         })}
 
-        {/* If document ends with an image or box, provide a quiet invisible click target below */}
-        {blocks.length > 0 && blocks[blocks.length - 1].type !== 'line' && (
-          <button
-            type="button"
-            aria-label="Continue writing below"
-            onClick={(e) => {
-              e.stopPropagation();
-              const nextContent = `${content}\n`;
-              onChange(nextContent, { discrete: true });
-              const nextIdx = content.split('\n').length;
-              focusLineAt(nextIdx, 0, 0);
-            }}
-            className="mt-2 h-8 w-full cursor-text bg-transparent text-left opacity-0"
-          />
-        )}
+        {/* If document ends with an image, box, or divider, provide a quiet invisible click target below */}
+        {(() => {
+          if (readOnly) return null;
+          const lastBlock = blocks[blocks.length - 1];
+          if (!lastBlock) return null;
+          const endsWithDivider =
+            lastBlock.type === 'line' &&
+            parsedLines[lastBlock.lineIndex]?.kind === 'divider';
+          if (lastBlock.type === 'line' && !endsWithDivider) return null;
+          return (
+            <button
+              type="button"
+              aria-label="Continue writing below"
+              onClick={(e) => {
+                e.stopPropagation();
+                const nextContent = `${content}\n`;
+                onChange(nextContent, { discrete: true });
+                const nextIdx = content.split('\n').length;
+                focusLineAt(nextIdx, 0, 0);
+              }}
+              className="mt-2 h-8 w-full cursor-text bg-transparent text-left opacity-0"
+            />
+          );
+        })()}
 
         {/* Emoji shortcode autocomplete popover (:rocket, :brain, etc.) */}
         <AnimatePresence>
-          {activeEmojiMatch && (
+          {!readOnly && activeEmojiMatch && (
             <motion.div
               ref={emojiPopoverRef}
               role="listbox"
@@ -4143,94 +6666,246 @@ export function EditorCanvas({
           )}
         </AnimatePresence>
 
-        {/* Minimalist inline Spellcheck Popover */}
+        {/* LaTeX /command autocomplete popover (/times, /frac, /alpha, etc.) */}
         <AnimatePresence>
-          {spellPopover && (
+          {!readOnly && activeLatexCmdMatch && (
             <motion.div
-              ref={popoverRef}
-              role="dialog"
-              aria-label={`Spelling suggestions for ${spellPopover.issue.word}`}
-              data-testid="spellcheck-popover"
+              ref={latexAutocompleteRef}
+              role="listbox"
+              aria-label="LaTeX command suggestions"
+              data-testid="latex-command-autocomplete"
               initial={{ opacity: 0, y: -4, scale: 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -3, scale: 0.97 }}
               transition={{ type: 'spring', stiffness: 460, damping: 32, mass: 0.5 }}
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => e.stopPropagation()}
-              className="absolute z-30 w-60 rounded-lg border p-2 shadow-xl"
+              className="absolute z-30 w-72 rounded-xl border p-1.5 shadow-2xl backdrop-blur-md"
               style={{
-                top: spellPopover.top,
-                left: spellPopover.left,
-                backgroundColor: 'var(--neuron-surface)',
+                top: caretCoords.top + caretCoords.lineHeight + 8,
+                left: Math.max(
+                  0,
+                  Math.min(
+                    caretCoords.left,
+                    Math.max(0, (containerRef.current?.clientWidth ?? 600) - 288),
+                  ),
+                ),
+                backgroundColor: 'color-mix(in srgb, var(--neuron-surface) 95%, #0a0a0c 5%)',
                 borderColor: 'var(--neuron-border)',
               }}
             >
-              <div
-                className="mb-1.5 flex items-center justify-between border-b px-1.5 pb-1 text-[11px]"
-                style={{
-                  borderColor: 'var(--neuron-border)',
-                  color: 'var(--neuron-muted)',
-                }}
-              >
-                <span className="truncate">"{spellPopover.issue.word}"</span>
-                <span>spelling</span>
-              </div>
-
-              {spellPopover.suggestions.length > 0 ? (
-                <ul className="mb-1.5 flex flex-col gap-0.5">
-                  {spellPopover.suggestions.map((suggestion) => (
-                    <li key={suggestion}>
-                      <button
-                        type="button"
-                        onClick={() => handleAcceptSuggestion(suggestion)}
-                        className="flex w-full cursor-pointer items-center justify-between rounded px-2 py-1 text-left text-sm font-medium text-[var(--neuron-text)] transition-colors hover:bg-white/5"
-                        style={{ color: 'var(--neuron-accent)' }}
+              {activeLatexCmdMatch.items.map((entry, idx) => {
+                const isSelectedOption = idx === latexCmdActiveIdx;
+                return (
+                  <button
+                    key={entry.command + entry.tex}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelectedOption}
+                    onClick={() => handlePickLatexCommand(entry)}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-white/5"
+                    style={{
+                      backgroundColor: isSelectedOption
+                        ? 'color-mix(in srgb, var(--neuron-accent) 14%, transparent)'
+                        : undefined,
+                      color: isSelectedOption
+                        ? 'var(--neuron-accent)'
+                        : 'var(--neuron-text)',
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-2 truncate">
+                      <span
+                        className="inline-flex h-5 min-w-6 items-center justify-center rounded border px-1 font-serif text-xs"
+                        style={{
+                          borderColor: 'var(--neuron-border)',
+                          backgroundColor:
+                            'color-mix(in srgb, var(--neuron-bg) 45%, transparent)',
+                        }}
                       >
-                        <span>{suggestion}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p
-                  className="mb-1.5 px-2 py-1 text-xs"
-                  style={{ color: 'var(--neuron-muted)' }}
-                >
-                  no suggestions
-                </p>
-              )}
-
-              <div
-                className="flex flex-col gap-0.5 border-t pt-1.5"
-                style={{ borderColor: 'var(--neuron-border)' }}
-              >
-                <button
-                  type="button"
-                  onClick={handleAddToDictionary}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-left text-xs transition-colors hover:text-[var(--neuron-text)]"
-                  style={{ color: 'var(--neuron-muted)' }}
-                >
-                  <BookPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>add to dictionary</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleIgnoreWord}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-left text-xs transition-colors hover:text-[var(--neuron-text)]"
-                  style={{ color: 'var(--neuron-muted)' }}
-                >
-                  <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>ignore in note</span>
-                </button>
-              </div>
+                        {entry.label}
+                      </span>
+                      <span className="font-mono font-medium">
+                        {activeLatexCmdMatch.prefix}
+                        {entry.command}
+                      </span>
+                      <span
+                        className="truncate text-[11px] opacity-70"
+                        style={{ color: 'var(--neuron-muted)' }}
+                      >
+                        {entry.title}
+                      </span>
+                    </span>
+                    {isSelectedOption && (
+                      <span
+                        className="shrink-0 text-[10px] opacity-60"
+                        style={{ color: 'var(--neuron-muted)' }}
+                      >
+                        {entry.templateId ? 'boxes' : 'tab'}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Shadowy inline #tag ghost completion preview */}
+        {(() => {
+          if (readOnly || !activeHashTagMatch) return null;
+          const highlighted =
+            activeHashTagMatch.items[hashTagActiveIdx] ??
+            activeHashTagMatch.items[0];
+          if (!highlighted || highlighted.isNew) return null;
+          const cleanTyped = normalizeTagText(activeHashTagMatch.query);
+          if (highlighted.tag.toLowerCase() === cleanTyped.toLowerCase()) {
+            return null;
+          }
+          const previewText = highlighted.ghostSuffix
+            ? highlighted.ghostSuffix
+            : `→ #${highlighted.tag}`;
+          const isFuzzyHint = !highlighted.ghostSuffix;
+          return (
+            <span
+              aria-hidden="true"
+              data-testid="tag-ghost-preview"
+              className="pointer-events-none absolute z-20 inline-flex items-center select-none whitespace-pre"
+              style={{
+                top: caretCoords.textTop,
+                left: isFuzzyHint ? caretCoords.textLeft + 6 : caretCoords.textLeft,
+                height: caretCoords.edgeHeight,
+                fontSize: caretCoords.fontSizePx,
+                fontWeight: caretCoords.fontWeight,
+                fontFamily: 'var(--neuron-font)',
+                color: 'var(--neuron-muted)',
+                opacity: 0.36,
+                fontStyle: isFuzzyHint ? 'italic' : 'normal',
+              }}
+            >
+              {previewText}
+            </span>
+          );
+        })()}
+
+        {/* Inline #tag autocomplete popover (spaces allowed) */}
+        <AnimatePresence>
+          {!readOnly && activeHashTagMatch && (
+            <motion.div
+              ref={tagAutocompleteRef}
+              role="listbox"
+              aria-label="Tag suggestions"
+              data-testid="tag-autocomplete"
+              initial={{ opacity: 0, y: -4, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -3, scale: 0.97 }}
+              transition={{ type: 'spring', stiffness: 460, damping: 32, mass: 0.5 }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute z-30 w-64 rounded-xl border p-1.5 shadow-2xl backdrop-blur-md"
+              style={{
+                top: caretCoords.top + caretCoords.lineHeight + 8,
+                left: Math.max(
+                  0,
+                  Math.min(
+                    caretCoords.left,
+                    Math.max(0, (containerRef.current?.clientWidth ?? 600) - 256),
+                  ),
+                ),
+                backgroundColor: 'color-mix(in srgb, var(--neuron-surface) 95%, #0a0a0c 5%)',
+                borderColor: 'var(--neuron-border)',
+              }}
+            >
+              {activeHashTagMatch.items.map((item, idx) => {
+                const isSelectedOption = idx === hashTagActiveIdx;
+                return (
+                  <button
+                    key={`${item.tag}-${item.isNew ? 'new' : 'existing'}`}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelectedOption}
+                    onMouseEnter={() => setHashTagActiveIdx(idx)}
+                    onClick={() => handlePickHashTag(item.tag)}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors"
+                    style={{
+                      backgroundColor: isSelectedOption
+                        ? 'color-mix(in srgb, var(--neuron-accent) 14%, transparent)'
+                        : undefined,
+                      color: 'var(--neuron-text)',
+                    }}
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-medium">
+                      <span
+                        aria-hidden="true"
+                        className="shrink-0 font-semibold"
+                        style={{
+                          color: 'var(--neuron-accent)',
+                          opacity: isSelectedOption ? 0.95 : 0.7,
+                        }}
+                      >
+                        #
+                      </span>
+                      <span className="truncate">{item.tag}</span>
+                    </span>
+                    <span
+                      className="shrink-0 font-mono text-[10px] opacity-55"
+                      style={{ color: 'var(--neuron-muted)' }}
+                    >
+                      {item.isNew
+                        ? 'create · tab'
+                        : item.matchKind === 'fuzzy'
+                          ? 'nearest · tab'
+                          : 'tab'}
+                    </span>
+                  </button>
+                );
+              })}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Animated Harper Spellcheck & Grammar Popover */}
+        <AnimatePresence>
+          {!readOnly && spellPopover && (
+            <HarperLintPopover
+              popoverRef={popoverRef}
+              state={spellPopover}
+              onAcceptSuggestion={handleAcceptSuggestion}
+              onAddToDictionary={handleAddToDictionary}
+              onIgnoreInNote={handleIgnoreWord}
+              onDisableRule={
+                onDisableHarperRule
+                  ? (ruleKey) => {
+                      onDisableHarperRule(ruleKey);
+                      setSpellPopover(null);
+                    }
+                  : undefined
+              }
+            />
+          )}
+        </AnimatePresence>
+
+        {/* Interactive Visual Calculator Box & Raw LaTeX Popover */}
+        <AnimatePresence>
+          {!readOnly && latexComposer && (
+            <LatexComposerPopover
+              popoverRef={latexPopoverRef}
+              inputRef={latexInputRef}
+              state={latexComposer}
+              onChangeState={setLatexComposer}
+              onCommit={handleCommitLatex}
+              onCancel={() => {
+                const { lineIndex, start } = latexComposer;
+                setLatexComposer(null);
+                focusLineAt(lineIndex, start, start);
+              }}
+            />
           )}
         </AnimatePresence>
       </div>
 
       {/* Floating Selection Formatting Toolbar */}
       <AnimatePresence>
-        {hasSelection && toolbarPos && (
+        {!readOnly && hasSelection && toolbarPos && (
           <SelectionToolbar
             position={toolbarPos}
             palette={palette}
@@ -4239,26 +6914,125 @@ export function EditorCanvas({
             onBold={() => runInlineToggle('bold')}
             onItalic={() => runInlineToggle('italic')}
             onUnderline={() => runInlineToggle('underline')}
+            onStrike={() => runInlineToggle('strike')}
             onHighlight={() => runInlineToggle('highlight')}
             onWikilink={() => runInlineToggle('wikilink')}
+            onClearFormat={runClearInlineFormat}
+            onTag={handleToolbarTag}
+            onLatex={latexEnabled ? handleToolbarLatex : undefined}
             onQuote={() => runTogglePrefix('quote')}
             onBullet={() => runTogglePrefix('bullet')}
             onOrdered={() => runTogglePrefix('ordered')}
             onTask={() => runTogglePrefix('task')}
+            availableFonts={availableFonts}
+            onApplyFont={runApplyFont}
+            onAlign={runApplyAlign}
             onApplyColor={runApplyColor}
           />
         )}
       </AnimatePresence>
 
-      {/* Lightbox & drawing editor for note images */}
+      {/* Interactive Divider Design & Palette Color Popover */}
+      <AnimatePresence>
+        {!readOnly &&
+          dividerPopover &&
+          parsedLines[dividerPopover.lineIndex]?.kind === 'divider' && (
+            <DividerStylePopover
+              popoverRef={dividerPopoverRef}
+              popover={dividerPopover}
+              currentStyle={
+                parsedLines[dividerPopover.lineIndex]?.dividerStyle ?? 'solid'
+              }
+              currentColor={parsedLines[dividerPopover.lineIndex]?.dividerColor}
+              palette={palette}
+              onSelectStyle={handleSelectDividerStyle}
+              onSelectColor={handleSelectDividerColor}
+              onRemove={handleRemoveDivider}
+            />
+          )}
+      </AnimatePresence>
+
+      {/* Lightbox & drawing / album editor for note images */}
       <ImageLightbox
-        image={lightboxImage ? (imageMap.get(lightboxImage.id) ?? lightboxImage) : null}
+        image={activeLightboxAlbumImages[0] ?? null}
+        albumImages={activeLightboxAlbumImages}
+        initialIndex={lightboxTarget?.initialIndex ?? 0}
         palette={palette}
-        onSaveImage={(updated) => {
-          setLightboxImage(updated);
-          onUpdateImage?.(updated);
-        }}
-        onClose={() => setLightboxImage(null)}
+        onSaveImage={
+          readOnly
+            ? undefined
+            : (updated) => {
+                onUpdateImage?.(updated);
+              }
+        }
+        onRenameImage={readOnly ? undefined : onRenameImage}
+        onAddImages={
+          !readOnly && onUploadImageFiles && activeLightboxBlock
+            ? async (files) => {
+                const added = await onUploadImageFiles(files);
+                if (added.length === 0) return;
+                const existingItems =
+                  activeLightboxBlock.type === 'image'
+                    ? [
+                        {
+                          imageId: activeLightboxBlock.imageId,
+                          alt: activeLightboxBlock.alt,
+                        },
+                      ]
+                    : activeLightboxBlock.items;
+                const nextItems = [
+                  ...existingItems,
+                  ...added.map((img) => ({ imageId: img.id, alt: img.name })),
+                ];
+                const serialized = serializeAlbumMarkdown(nextItems);
+                const nextContent =
+                  content.slice(0, activeLightboxBlock.start) +
+                  serialized +
+                  content.slice(activeLightboxBlock.end);
+                onChange(nextContent, { discrete: true });
+              }
+            : undefined
+        }
+        onReorderAlbum={
+          !readOnly && activeLightboxBlock && activeLightboxBlock.type === 'album'
+            ? (fromIndex, toIndex) => {
+                const nextItems = [...activeLightboxBlock.items];
+                if (
+                  fromIndex < 0 ||
+                  toIndex < 0 ||
+                  fromIndex >= nextItems.length ||
+                  toIndex >= nextItems.length ||
+                  fromIndex === toIndex
+                ) {
+                  return;
+                }
+                const [moved] = nextItems.splice(fromIndex, 1);
+                nextItems.splice(toIndex, 0, moved);
+                const serialized = serializeAlbumMarkdown(nextItems);
+                const nextContent =
+                  content.slice(0, activeLightboxBlock.start) +
+                  serialized +
+                  content.slice(activeLightboxBlock.end);
+                onChange(nextContent, { discrete: true });
+              }
+            : undefined
+        }
+        onRemoveFromAlbum={
+          !readOnly && activeLightboxBlock && activeLightboxBlock.type === 'album'
+            ? (imageId) => {
+                const nextItems = activeLightboxBlock.items.filter(
+                  (it) => it.imageId !== imageId,
+                );
+                const serialized = serializeAlbumMarkdown(nextItems);
+                const nextContent =
+                  content.slice(0, activeLightboxBlock.start) +
+                  serialized +
+                  content.slice(activeLightboxBlock.end);
+                onChange(nextContent, { discrete: true });
+              }
+            : undefined
+        }
+        onClose={() => setLightboxTarget(null)}
       />
     </motion.div>
   );

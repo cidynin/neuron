@@ -4,9 +4,12 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileText,
   Image as ImageIcon,
+  Layers,
   Lock,
   LockOpen,
   Pencil,
@@ -14,13 +17,15 @@ import {
   Plus,
   RotateCcw,
   Search,
+  SmilePlus,
   Trash2,
   X,
 } from 'lucide-react';
 import type { ColorPalette, EmojiVendorOption, Note } from '../types/neuron';
 import {
-  buildGalleryEntries,
+  buildGalleryAlbumsAndPhotos,
   formatBytes,
+  type GalleryAlbumEntry,
   type StoredImage,
 } from '../utils/images';
 import { isNoteLocked } from '../utils/noteLock';
@@ -41,8 +46,13 @@ import {
   searchNotesUniversal,
   sortNotes,
 } from '../utils/notes';
-import { EmojiText, UiEmoji } from './EmojiGlyph';
+import {
+  collectAllTagsWithCounts,
+  getNoteTags,
+} from '../utils/tags';
+import { EmojiGlyph, EmojiText, UiEmoji } from './EmojiGlyph';
 import { ImageLightbox } from './ImageLightbox';
+import { NoteEmojiPicker } from './NoteEmojiPicker';
 import { NoteLockModal } from './NoteLockModal';
 
 interface LibraryViewProps {
@@ -59,6 +69,7 @@ interface LibraryViewProps {
   onNewNote: () => void;
   onRenameNote: (noteId: string, nextTitle: string) => void;
   onTogglePin: (noteId: string) => void;
+  onUpdateNoteIcon: (noteId: string, icon?: string) => void;
   onDeleteNote: (noteId: string) => void;
   onClearAllNotes: () => void;
   onRestoreNote: (noteId: string) => void;
@@ -66,7 +77,14 @@ interface LibraryViewProps {
   onEmptyTrash: () => void;
   onExportNote: (note: Note) => void;
   onInsertImageToActiveNote: (image: StoredImage) => void;
+  onInsertAlbumToActiveNote?: (albumImages: StoredImage[]) => void;
+  onUploadImageFiles?: (files: FileList | File[]) => Promise<StoredImage[]>;
+  onRenameImage?: (imageId: string, nextName: string) => void;
   onUpdateImage?: (updated: StoredImage) => void;
+  onUpdateAlbumInNotes?: (
+    prevImageIds: string[],
+    nextItems: { imageId: string; alt: string }[],
+  ) => void;
   onDeleteImage: (imageId: string) => void;
   onLockNote: (noteId: string, password: string) => Promise<void>;
   onUnlockNote: (noteId: string, password: string) => Promise<boolean>;
@@ -127,6 +145,224 @@ function downloadCanvasEntryAsPng(entry: LibraryCanvasEntry) {
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+function GalleryAlbumCard({
+  album,
+  idx,
+  onInspect,
+  onSelectNote,
+  onOpenTrash,
+  onInsertAlbum,
+  onRemoveAlbum,
+}: {
+  album: GalleryAlbumEntry;
+  idx: number;
+  onInspect: (initialIndex: number, summary: string) => void;
+  onSelectNote: (noteId: string) => void;
+  onOpenTrash: () => void;
+  onInsertAlbum?: (images: StoredImage[]) => void;
+  onRemoveAlbum?: () => void;
+}) {
+  const [previewIdx, setPreviewIdx] = useState(0);
+  const safeIdx = previewIdx >= album.images.length ? 0 : previewIdx;
+  const activeImg = album.images[safeIdx] ?? album.images[0];
+  const coverImg = album.images[0];
+  const summary = `album (${album.images.length} photos) · used in ${album.usages.length} ${album.usages.length === 1 ? 'note' : 'notes'}`;
+
+  if (!activeImg || !coverImg) return null;
+
+  return (
+    <motion.article
+      key={`album-${album.id}`}
+      layout="position"
+      initial={{ opacity: 0, y: 10, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.92 }}
+      transition={{
+        type: 'spring',
+        stiffness: 340,
+        damping: 28,
+        delay: Math.min(idx * 0.03, 0.15),
+      }}
+      data-testid={`gallery-album-card-${coverImg.id}`}
+      className="group relative flex flex-col overflow-hidden rounded-xl border transition-colors hover:border-[var(--neuron-accent)]/60"
+      style={{
+        backgroundColor: 'var(--neuron-surface)',
+        borderColor: 'var(--neuron-border)',
+        boxShadow: '4px 4px 0 -1px var(--neuron-bg), 4px 4px 0 0 var(--neuron-border)',
+      }}
+    >
+      <div
+        className="relative h-44 w-full overflow-hidden border-b"
+        style={{
+          borderColor: 'var(--neuron-border)',
+          backgroundColor: 'color-mix(in srgb, var(--neuron-surface) 88%, var(--neuron-bg))',
+        }}
+      >
+        <button
+          type="button"
+          aria-label={`Inspect album ${coverImg.name} (${album.images.length} photos)`}
+          onClick={() => onInspect(safeIdx, summary)}
+          className="relative flex h-full w-full cursor-zoom-in items-center justify-center p-2 focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+        >
+          <img
+            src={activeImg.dataUrl}
+            alt={activeImg.name}
+            className="max-h-full max-w-full rounded-lg object-contain transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+          />
+          <span
+            className="pointer-events-none absolute right-2.5 bottom-2 rounded-md border px-1.5 py-0.5 text-[10px] opacity-0 transition-opacity duration-150 group-hover:opacity-90"
+            style={{
+              backgroundColor: 'var(--neuron-surface)',
+              borderColor: 'var(--neuron-border)',
+              color: 'var(--neuron-text)',
+            }}
+          >
+            inspect album
+          </span>
+        </button>
+
+        {/* Album visual badge */}
+        <span
+          data-testid={`gallery-album-badge-${coverImg.id}`}
+          className="pointer-events-none absolute top-2.5 left-2.5 inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums backdrop-blur-sm"
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--neuron-bg) 82%, transparent)',
+            borderColor: 'var(--neuron-border)',
+            color: 'var(--neuron-text)',
+          }}
+        >
+          <Layers className="h-3 w-3" style={{ color: 'var(--neuron-accent)' }} aria-hidden="true" />
+          <span>album · {safeIdx + 1}/{album.images.length}</span>
+        </span>
+
+        {/* Hover-only squircle < / > switcher on album card */}
+        <div
+          className="pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto absolute bottom-2.5 left-2.5 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            aria-label="Previous photo in gallery album"
+            onClick={() =>
+              setPreviewIdx((p) => (p - 1 + album.images.length) % album.images.length)
+            }
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border backdrop-blur-sm transition-all hover:scale-105 hover:border-[var(--neuron-accent)]"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--neuron-bg) 82%, transparent)',
+              borderColor: 'var(--neuron-border)',
+              color: 'var(--neuron-text)',
+            }}
+          >
+            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="Next photo in gallery album"
+            onClick={() =>
+              setPreviewIdx((p) => (p + 1) % album.images.length)
+            }
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border backdrop-blur-sm transition-all hover:scale-105 hover:border-[var(--neuron-accent)]"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--neuron-bg) 82%, transparent)',
+              borderColor: 'var(--neuron-border)',
+              color: 'var(--neuron-text)',
+            }}
+          >
+            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-1 flex-col justify-between gap-3 p-3.5">
+        <div className="flex flex-col gap-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-medium text-[var(--neuron-text)]">
+                {coverImg.name}
+              </p>
+              <p
+                className="text-xs tabular-nums"
+                style={{ color: 'var(--neuron-muted)' }}
+              >
+                album · {album.images.length} photos
+              </p>
+            </div>
+
+            {onRemoveAlbum && (
+              <button
+                type="button"
+                aria-label={`Remove album ${coverImg.name} from notes`}
+                onClick={onRemoveAlbum}
+                className="cursor-pointer rounded p-1 transition-colors hover:text-[var(--neuron-text)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+                style={{ color: 'var(--neuron-muted)' }}
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <span
+              className="text-[11px] font-medium uppercase tracking-wider"
+              style={{ color: 'var(--neuron-muted)' }}
+            >
+              used in
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {album.usages.map((usage) => (
+                <button
+                  key={usage.noteId}
+                  type="button"
+                  onClick={() => {
+                    if (usage.trashed) {
+                      onOpenTrash();
+                    } else {
+                      onSelectNote(usage.noteId);
+                    }
+                  }}
+                  title={
+                    usage.trashed
+                      ? `In trash: ${usage.noteTitle}`
+                      : `Open note: ${usage.noteTitle}`
+                  }
+                  className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-xs transition-colors hover:border-[var(--neuron-accent)] hover:text-[var(--neuron-text)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+                  style={{
+                    borderColor: usage.trashed
+                      ? 'var(--neuron-border)'
+                      : 'var(--neuron-accent)',
+                    color: usage.trashed
+                      ? 'var(--neuron-muted)'
+                      : 'var(--neuron-text)',
+                  }}
+                >
+                  <span className="max-w-[11rem] truncate">
+                    {usage.trashed ? `trash · ${usage.noteTitle}` : usage.noteTitle}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {onInsertAlbum && (
+          <button
+            type="button"
+            onClick={() => onInsertAlbum(album.images)}
+            className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors hover:border-[var(--neuron-accent)] hover:text-[var(--neuron-text)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+            style={{
+              borderColor: 'var(--neuron-border)',
+              color: 'var(--neuron-muted)',
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" style={{ color: 'var(--neuron-accent)' }} aria-hidden="true" />
+            <span>insert album in note</span>
+          </button>
+        )}
+      </div>
+    </motion.article>
+  );
 }
 
 function renderHighlightedText(
@@ -193,6 +429,7 @@ export function LibraryView({
   onNewNote,
   onRenameNote,
   onTogglePin,
+  onUpdateNoteIcon,
   onDeleteNote,
   onClearAllNotes,
   onRestoreNote,
@@ -200,7 +437,11 @@ export function LibraryView({
   onEmptyTrash,
   onExportNote,
   onInsertImageToActiveNote,
+  onInsertAlbumToActiveNote,
+  onUploadImageFiles,
+  onRenameImage,
   onUpdateImage,
+  onUpdateAlbumInNotes,
   onDeleteImage,
   onLockNote,
   onUnlockNote,
@@ -213,15 +454,31 @@ export function LibraryView({
   const [editingTitle, setEditingTitle] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
-  const [lightboxEntry, setLightboxEntry] = useState<{
-    image: StoredImage;
-    summary: string;
-  } | null>(null);
+  const [lightboxEntry, setLightboxEntry] = useState<
+    | {
+        kind: 'photo';
+        image: StoredImage;
+        summary: string;
+      }
+    | {
+        kind: 'album';
+        imageIds: string[];
+        initialIndex: number;
+        summary: string;
+      }
+    | null
+  >(null);
   const [lockModal, setLockModal] = useState<{
     noteId: string;
     title: string;
     isLocked: boolean;
   } | null>(null);
+  const [emojiPickerTarget, setEmojiPickerTarget] = useState<{
+    noteId: string;
+    anchorRect: DOMRect;
+  } | null>(null);
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [pinDeleteNotice, setPinDeleteNotice] = useState<string | null>(null);
 
   const openLockDialog = (note: Note) => {
     const title = getNoteTitle(note.content, note.title);
@@ -250,15 +507,33 @@ export function LibraryView({
 
   const activeNotes = sortNotes(getActiveNotes(notes));
   const trashedNotes = getTrashedNotes(notes);
-  const galleryEntries = useMemo(
-    () => buildGalleryEntries(images, notes).filter((e) => e.usages.length > 0),
+  const allTags = useMemo(
+    () => collectAllTagsWithCounts(notes, unlockedNoteIds),
+    [notes, unlockedNoteIds],
+  );
+  const activeTagFilter =
+    selectedTag && allTags.some((t) => t.normalized === selectedTag)
+      ? selectedTag
+      : null;
+  const filteredActiveNotes = useMemo(() => {
+    if (!activeTagFilter) return activeNotes;
+    return activeNotes.filter((note) => {
+      if (isNoteLocked(note) && !unlockedNoteIds.has(note.id)) return false;
+      return getNoteTags(note).some(
+        (tag) => tag.toLowerCase() === activeTagFilter,
+      );
+    });
+  }, [activeNotes, activeTagFilter, unlockedNoteIds]);
+  const { albums: galleryAlbums, standaloneEntries: galleryEntries } = useMemo(
+    () => buildGalleryAlbumsAndPhotos(images, notes),
     [images, notes],
   );
   const canvasEntries = useMemo(
     () => extractCanvasEntriesFromNotes(notes, unlockedNoteIds),
     [notes, unlockedNoteIds],
   );
-  const totalGalleryCount = galleryEntries.length + canvasEntries.length;
+  const totalGalleryCount =
+    galleryAlbums.length + galleryEntries.length + canvasEntries.length;
 
   const isSearching = query.trim().length > 0;
   const searchResults = isSearching
@@ -314,20 +589,20 @@ export function LibraryView({
 
   return (
     <motion.section
-      aria-label="Note library"
+      aria-label="Note brain"
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -4 }}
       transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-      className="flex flex-1 flex-col pb-16"
+      className="relative z-30 flex flex-1 flex-col pb-16"
     >
-      {/* Library header row */}
+      {/* Brain header row */}
       <div className="flex flex-col gap-4 pb-6 sm:flex-row sm:items-center sm:justify-between">
         <div
           ref={tabListRef}
           className="relative flex flex-wrap items-baseline gap-6"
           role="tablist"
-          aria-label="Library sections"
+          aria-label="Brain sections"
         >
           <button
             ref={notesTabRef}
@@ -338,6 +613,7 @@ export function LibraryView({
               onChangeTab('notes');
               setConfirmEmptyTrash(false);
             }}
+            data-testid="brain-tab-btn"
             className="relative inline-flex cursor-pointer items-baseline gap-2 pb-2 text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--neuron-accent)]"
           >
             <span
@@ -347,8 +623,8 @@ export function LibraryView({
                   : 'opacity-45 text-[var(--neuron-text)] hover:opacity-75'
               }`}
             >
-              <UiEmoji emoji="📚" enabled={uiEmojisEnabled} vendor={emojiVendor} className="text-[0.85em]" />
-              <span>library</span>
+              <UiEmoji emoji="🧠" enabled={uiEmojisEnabled} vendor={emojiVendor} className="text-[0.85em]" />
+              <span>brain</span>
             </span>
             <span
               className="text-xs font-medium tabular-nums"
@@ -516,6 +792,18 @@ export function LibraryView({
                 <button
                   type="button"
                   onClick={() => {
+                    const hasPinned = activeNotes.some((n) => n.pinned);
+                    const hasUnpinned = activeNotes.some((n) => !n.pinned);
+                    if (hasPinned && !hasUnpinned) {
+                      setPinDeleteNotice('unpin pinned notes before moving all to trash');
+                      setConfirmClear(false);
+                      return;
+                    }
+                    if (hasPinned && hasUnpinned) {
+                      setPinDeleteNotice('pinned notes were kept — unpin them to delete');
+                    } else {
+                      setPinDeleteNotice(null);
+                    }
                     onClearAllNotes();
                     setConfirmClear(false);
                   }}
@@ -593,6 +881,29 @@ export function LibraryView({
           </span>
         )}
       </div>
+
+      {pinDeleteNotice && (
+        <div
+          role="status"
+          data-testid="library-pin-delete-notice"
+          className="mb-4 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs"
+          style={{
+            borderColor: 'var(--neuron-accent)',
+            backgroundColor: 'color-mix(in srgb, var(--neuron-accent) 12%, transparent)',
+            color: 'var(--neuron-text)',
+          }}
+        >
+          <span>{pinDeleteNotice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss notice"
+            onClick={() => setPinDeleteNotice(null)}
+            className="cursor-pointer opacity-70 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Universal Search Results Mode */}
       {isSearching ? (
@@ -689,92 +1000,146 @@ export function LibraryView({
                       </button>
                     </form>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (trashed) {
-                          onRestoreNote(note.id);
-                        }
-                        onSelectNote(note.id);
-                      }}
-                      className="flex min-w-0 flex-1 cursor-pointer flex-col items-start gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--neuron-accent)]"
-                    >
-                      <span className="inline-flex max-w-full items-center gap-2 text-lg font-medium tracking-[-0.015em] text-[var(--neuron-text)] transition-opacity group-hover:opacity-75">
-                        {isNoteLocked(note) && (
-                          <Lock
-                            className="h-3.5 w-3.5 shrink-0"
-                            style={{ color: 'var(--neuron-accent)' }}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className="truncate">
-                          {renderHighlightedText(title, query, emojiVendor)}
-                        </span>
-                      </span>
-
-                      <div className="flex w-full flex-col gap-1">
-                        {isNoteLocked(note) && !unlockedNoteIds.has(note.id) ? (
-                          <span className="text-xs italic" style={{ color: 'var(--neuron-muted)' }}>
-                            locked note · contents hidden until unlocked
-                          </span>
-                        ) : (
-                          matchLines.map((ml) => (
-                          <span
-                            key={`${note.id}-L${ml.lineNumber}`}
-                            className="line-clamp-1 max-w-full text-sm"
-                            style={{ color: 'var(--neuron-muted)' }}
-                          >
-                            <span
-                              className="mr-2 text-xs tabular-nums opacity-70"
-                              style={{ color: 'var(--neuron-accent)' }}
-                            >
-                              L{ml.lineNumber}
-                            </span>
-                            {renderHighlightedText(ml.text, query, emojiVendor)}
-                          </span>
-                        )))}
-                      </div>
-
-                      <span
-                        className="mt-0.5 flex flex-wrap items-center gap-2 text-xs tabular-nums"
-                        style={{ color: 'var(--neuron-muted)' }}
+                    <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (trashed) {
+                            onRestoreNote(note.id);
+                          }
+                          onSelectNote(note.id);
+                        }}
+                        className="flex w-full cursor-pointer flex-col items-start gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--neuron-accent)]"
                       >
-                        <span style={{ color: 'var(--neuron-accent)' }}>
-                          {matchCount} {matchCount === 1 ? 'match' : 'matches'}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatRelativeTime(note.updatedAt)}</span>
-                        {trashed && typeof note.deletedAt === 'number' && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span style={{ color: 'var(--neuron-accent)' }}>
-                              in trash ({formatTrashDaysRemaining(note.deletedAt)})
+                        <span className="inline-flex max-w-full items-center gap-2 text-lg font-medium tracking-[-0.015em] text-[var(--neuron-text)] transition-opacity group-hover:opacity-75">
+                          {isNoteLocked(note) && (
+                            <Lock
+                              className="h-3.5 w-3.5 shrink-0"
+                              style={{ color: 'var(--neuron-accent)' }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          {note.icon && (
+                            <span
+                              data-testid={`brain-note-icon-${note.id}`}
+                              className="inline-flex shrink-0 items-center text-base leading-none"
+                            >
+                              <EmojiGlyph emoji={note.icon} vendor={emojiVendor} />
                             </span>
-                          </>
+                          )}
+                          <span className="truncate">
+                            {renderHighlightedText(title, query, emojiVendor)}
+                          </span>
+                        </span>
+
+                        <div className="flex w-full flex-col gap-1">
+                          {isNoteLocked(note) && !unlockedNoteIds.has(note.id) ? (
+                            <span className="text-xs italic" style={{ color: 'var(--neuron-muted)' }}>
+                              locked note · contents hidden until unlocked
+                            </span>
+                          ) : (
+                            matchLines.map((ml) => (
+                            <span
+                              key={`${note.id}-L${ml.lineNumber}`}
+                              className="line-clamp-1 max-w-full text-sm"
+                              style={{ color: 'var(--neuron-muted)' }}
+                            >
+                              <span
+                                className="mr-2 text-xs tabular-nums opacity-70"
+                                style={{ color: 'var(--neuron-accent)' }}
+                              >
+                                L{ml.lineNumber}
+                              </span>
+                              {renderHighlightedText(ml.text, query, emojiVendor)}
+                            </span>
+                          )))}
+                        </div>
+
+                        <span
+                          className="mt-0.5 flex flex-wrap items-center gap-2 text-xs tabular-nums"
+                          style={{ color: 'var(--neuron-muted)' }}
+                        >
+                          <span style={{ color: 'var(--neuron-accent)' }}>
+                            {matchCount} {matchCount === 1 ? 'match' : 'matches'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatRelativeTime(note.updatedAt)}</span>
+                          {trashed && typeof note.deletedAt === 'number' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span style={{ color: 'var(--neuron-accent)' }}>
+                                in trash ({formatTrashDaysRemaining(note.deletedAt)})
+                              </span>
+                            </>
+                          )}
+                          {isCurrent && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[var(--neuron-text)]">open</span>
+                            </>
+                          )}
+                        </span>
+                      </button>
+                      {!(isNoteLocked(note) && !unlockedNoteIds.has(note.id)) &&
+                        getNoteTags(note).length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            {getNoteTags(note).map((tag) => (
+                              <button
+                                key={tag.toLowerCase()}
+                                type="button"
+                                onClick={() => setQuery(`#${tag}`)}
+                                className="neuron-tag-meta cursor-pointer"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="font-semibold"
+                                  style={{ color: 'var(--neuron-accent)', opacity: 0.7 }}
+                                >
+                                  #
+                                </span>
+                                <span>{tag}</span>
+                              </button>
+                            ))}
+                          </div>
                         )}
-                        {isCurrent && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-[var(--neuron-text)]">open</span>
-                          </>
-                        )}
-                      </span>
-                    </button>
+                    </div>
                   )}
 
                   <div className="flex shrink-0 items-center gap-1 pt-1">
                     {!trashed && !isEditing && (
-                      <button
-                        type="button"
-                        data-testid={`rename-note-${note.id}`}
-                        aria-label={`Rename '${title}'`}
-                        title="Rename note"
-                        onClick={() => startEditingNote(note)}
-                        className="neuron-btn-pop cursor-pointer rounded p-2 hover:text-[var(--neuron-text)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
-                        style={{ color: 'var(--neuron-muted)' }}
-                      >
-                        <Pencil className="h-4 w-4" aria-hidden="true" />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          data-testid={`brain-emoji-btn-${note.id}`}
+                          aria-label={`Assign emoji icon to '${title}'`}
+                          title={note.icon ? 'Change note icon' : 'Add note icon'}
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setEmojiPickerTarget((prev) =>
+                              prev?.noteId === note.id
+                                ? null
+                                : { noteId: note.id, anchorRect: rect },
+                            );
+                          }}
+                          className="neuron-btn-pop cursor-pointer rounded p-2 hover:text-[var(--neuron-text)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+                          style={{
+                            color: note.icon ? 'var(--neuron-accent)' : 'var(--neuron-muted)',
+                          }}
+                        >
+                          <SmilePlus className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`rename-note-${note.id}`}
+                          aria-label={`Rename '${title}'`}
+                          title="Rename note"
+                          onClick={() => startEditingNote(note)}
+                          className="neuron-btn-pop cursor-pointer rounded p-2 hover:text-[var(--neuron-text)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+                          style={{ color: 'var(--neuron-muted)' }}
+                        >
+                          <Pencil className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </>
                     )}
                     {trashed ? (
                       <button
@@ -789,9 +1154,31 @@ export function LibraryView({
                     ) : (
                       <button
                         type="button"
-                        aria-label={`Move '${title}' to trash`}
-                        onClick={() => onDeleteNote(note.id)}
-                        className="neuron-btn-pop cursor-pointer rounded p-2 hover:text-[var(--neuron-text)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+                        data-testid={`library-delete-note-${note.id}`}
+                        aria-label={
+                          note.pinned
+                            ? `Unpin '${title}' before moving to trash`
+                            : `Move '${title}' to trash`
+                        }
+                        aria-disabled={Boolean(note.pinned)}
+                        title={
+                          note.pinned
+                            ? 'Unpin this note before deleting'
+                            : 'Move to trash'
+                        }
+                        onClick={() => {
+                          if (note.pinned) {
+                            setPinDeleteNotice('unpin this note before deleting');
+                            return;
+                          }
+                          setPinDeleteNotice(null);
+                          onDeleteNote(note.id);
+                        }}
+                        className={`neuron-btn-pop rounded p-2 focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)] ${
+                          note.pinned
+                            ? 'cursor-not-allowed opacity-35'
+                            : 'cursor-pointer hover:text-[var(--neuron-text)]'
+                        }`}
                         style={{ color: 'var(--neuron-muted)' }}
                       >
                         <Trash2 className="h-4 w-4" aria-hidden="true" />
@@ -833,8 +1220,12 @@ export function LibraryView({
                   photos and canvases across your active notes — click any card to inspect or jump to its note
                 </p>
                 <span className="text-[11px] tabular-nums" style={{ color: 'var(--neuron-muted)' }}>
-                  {canvasEntries.length} {canvasEntries.length === 1 ? 'canvas' : 'canvases'} · {galleryEntries.length}{' '}
-                  {galleryEntries.length === 1 ? 'photo' : 'photos'}
+                  {canvasEntries.length} {canvasEntries.length === 1 ? 'canvas' : 'canvases'}
+                  {galleryAlbums.length > 0 && (
+                    <> · {galleryAlbums.length} {galleryAlbums.length === 1 ? 'album' : 'albums'}</>
+                  )}
+                  {' · '}
+                  {galleryEntries.length} {galleryEntries.length === 1 ? 'photo' : 'photos'}
                 </span>
               </div>
               <motion.div
@@ -961,6 +1352,30 @@ export function LibraryView({
                     </motion.article>
                   ))}
 
+                  {galleryAlbums.map((album, idx) => (
+                    <GalleryAlbumCard
+                      key={`album-${album.id}`}
+                      album={album}
+                      idx={idx + canvasEntries.length}
+                      onInspect={(initialIndex, summary) =>
+                        setLightboxEntry({
+                          kind: 'album',
+                          imageIds: album.imageIds,
+                          initialIndex,
+                          summary,
+                        })
+                      }
+                      onSelectNote={(noteId) => onSelectNote(noteId)}
+                      onOpenTrash={() => onChangeTab('trash')}
+                      onInsertAlbum={onInsertAlbumToActiveNote}
+                      onRemoveAlbum={
+                        onUpdateAlbumInNotes
+                          ? () => onUpdateAlbumInNotes(album.imageIds, [])
+                          : undefined
+                      }
+                    />
+                  ))}
+
                   {galleryEntries.map((entry, idx) => {
                   const { image, usages } = entry;
                   const summary =
@@ -982,7 +1397,7 @@ export function LibraryView({
                         delay: Math.min(idx * 0.03, 0.15),
                       }}
                       data-testid={`gallery-card-${image.id}`}
-                      className="group flex flex-col overflow-hidden rounded-lg border transition-colors hover:border-[var(--neuron-accent)]/55"
+                      className="group flex flex-col overflow-hidden rounded-xl border transition-colors hover:border-[var(--neuron-accent)]/55"
                       style={{
                         backgroundColor: 'var(--neuron-surface)',
                         borderColor: 'var(--neuron-border)',
@@ -991,20 +1406,22 @@ export function LibraryView({
                       <button
                         type="button"
                         aria-label={`Inspect ${image.name}`}
-                        onClick={() => setLightboxEntry({ image, summary })}
-                        className="relative block h-44 w-full cursor-zoom-in overflow-hidden border-b focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+                        onClick={() =>
+                          setLightboxEntry({ kind: 'photo', image, summary })
+                        }
+                        className="relative flex h-44 w-full cursor-zoom-in items-center justify-center overflow-hidden border-b p-2 focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
                         style={{
                           borderColor: 'var(--neuron-border)',
-                          backgroundColor: 'var(--neuron-bg)',
+                          backgroundColor: 'transparent',
                         }}
                       >
                         <img
                           src={image.dataUrl}
                           alt={image.name}
-                          className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.04]"
+                          className="max-h-full max-w-full rounded-lg object-contain transition-transform duration-300 ease-out group-hover:scale-[1.03]"
                         />
                         <span
-                          className="pointer-events-none absolute right-2.5 bottom-2 rounded border px-1.5 py-0.5 text-[10px] opacity-0 transition-opacity duration-150 group-hover:opacity-90"
+                          className="pointer-events-none absolute right-2.5 bottom-2 rounded-md border px-1.5 py-0.5 text-[10px] opacity-0 transition-opacity duration-150 group-hover:opacity-90"
                           style={{
                             backgroundColor: 'var(--neuron-surface)',
                             borderColor: 'var(--neuron-border)',
@@ -1180,8 +1597,18 @@ export function LibraryView({
                     className="group -mx-2.5 flex items-start justify-between gap-4 rounded-lg px-2.5 py-4 transition-colors hover:bg-[var(--neuron-surface)]/55"
                   >
                     <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
-                      <span className="max-w-full truncate text-lg font-medium tracking-[-0.015em] text-[var(--neuron-text)] opacity-85">
-                        <EmojiText text={title} vendor={emojiVendor} />
+                      <span className="inline-flex max-w-full items-center gap-2 text-lg font-medium tracking-[-0.015em] text-[var(--neuron-text)] opacity-85">
+                        {note.icon && (
+                          <span
+                            data-testid={`brain-note-icon-${note.id}`}
+                            className="inline-flex shrink-0 items-center text-base leading-none"
+                          >
+                            <EmojiGlyph emoji={note.icon} vendor={emojiVendor} />
+                          </span>
+                        )}
+                        <span className="truncate">
+                          <EmojiText text={title} vendor={emojiVendor} />
+                        </span>
                       </span>
                       {snippet && (
                         <span
@@ -1261,168 +1688,320 @@ export function LibraryView({
           </p>
         </div>
       ) : (
-        <ul
-          data-testid="active-notes-list"
-          className="divide-y divide-[var(--neuron-border)]"
-        >
-          {activeNotes.map((note, idx) => {
-            const title = getNoteTitle(note.content, note.title);
-            const hasLock = isNoteLocked(note);
-            const isLockedClosed = hasLock && !unlockedNoteIds.has(note.id);
-            const snippet = isLockedClosed ? '' : getNoteSnippet(note.content);
-            const words = countWords(note.content);
-            const isCurrent = note.id === activeNoteId;
-            const isEditing = editingNoteId === note.id;
-
-            return (
-              <motion.li
-                key={note.id}
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{
-                  duration: 0.16,
-                  delay: Math.min(idx * 0.015, 0.08),
-                  ease: [0.16, 1, 0.3, 1],
-                }}
-                className="group -mx-2.5 flex items-start justify-between gap-4 rounded-lg px-2.5 py-4 transition-colors hover:bg-[var(--neuron-surface)]/55"
+        <div className="flex flex-col gap-3">
+          {allTags.length > 0 && (
+            <div
+              data-testid="brain-tag-filter-bar"
+              className="flex flex-wrap items-center gap-1.5 pb-1"
+            >
+              <span
+                className="mr-0.5 text-[10px] font-medium tracking-wide uppercase"
+                style={{ color: 'var(--neuron-muted)' }}
               >
-                {isEditing ? (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      commitNoteRename(note.id);
-                    }}
-                    className="flex min-w-0 flex-1 items-center gap-2"
-                  >
-                    <input
-                      type="text"
-                      autoFocus
-                      aria-label="Rename note title"
-                      data-testid={`rename-input-${note.id}`}
-                      value={editingTitle}
-                      onChange={(e) => setEditingTitle(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                          e.stopPropagation();
-                          cancelNoteRename();
-                        }
-                      }}
-                      className="min-w-0 flex-1 rounded border bg-transparent px-2.5 py-1 text-base font-medium text-[var(--neuron-text)] focus:outline-none"
-                      style={{
-                        backgroundColor: 'var(--neuron-surface)',
-                        borderColor: 'var(--neuron-accent)',
-                      }}
-                    />
-                    <button
-                      type="submit"
-                      aria-label="Save note title"
-                      data-testid={`rename-save-${note.id}`}
-                      className="neuron-btn-pop cursor-pointer rounded p-1.5"
-                      style={{ color: 'var(--neuron-accent)' }}
-                    >
-                      <Check className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Cancel rename"
-                      onClick={cancelNoteRename}
-                      className="neuron-btn-pop cursor-pointer rounded p-1.5"
-                      style={{ color: 'var(--neuron-muted)' }}
-                    >
-                      <X className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </form>
-                ) : (
+                tags
+              </span>
+              <button
+                type="button"
+                data-active={!activeTagFilter ? 'true' : undefined}
+                data-testid="brain-tag-filter-all"
+                onClick={() => setSelectedTag(null)}
+                className="neuron-tag-chip cursor-pointer px-2 py-0.5 text-xs font-medium"
+                style={{
+                  color: !activeTagFilter
+                    ? 'var(--neuron-text)'
+                    : 'var(--neuron-muted)',
+                  backgroundColor: !activeTagFilter ? undefined : 'transparent',
+                  boxShadow: !activeTagFilter
+                    ? undefined
+                    : 'inset 0 0 0 1px var(--neuron-border)',
+                }}
+              >
+                all
+              </button>
+              {allTags.map((t) => {
+                const isSelected = activeTagFilter === t.normalized;
+                return (
                   <button
+                    key={t.normalized}
                     type="button"
-                    onClick={() => onSelectNote(note.id)}
-                    className="flex min-w-0 flex-1 cursor-pointer flex-col items-start gap-1 text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--neuron-accent)]"
-                  >
-                    <span className="inline-flex max-w-full items-center gap-2 text-lg font-medium tracking-[-0.015em] text-[var(--neuron-text)] transition-opacity group-hover:opacity-80">
-                      {isCurrent && (
-                        <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: 'var(--neuron-accent)' }}
-                          aria-hidden="true"
-                        />
-                      )}
-                      {hasLock && (
-                        <Lock
-                          className="h-3.5 w-3.5 shrink-0"
-                          style={{ color: 'var(--neuron-accent)' }}
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span className="truncate">
-                        <EmojiText text={title} vendor={emojiVendor} />
-                      </span>
-                    </span>
-
-                    {isLockedClosed ? (
-                      <span
-                        className="line-clamp-1 max-w-full text-sm italic"
-                        style={{ color: 'var(--neuron-muted)' }}
-                      >
-                        locked note · enter password to view
-                      </span>
-                    ) : (
-                      snippet && (
-                        <span
-                          className="line-clamp-1 max-w-full text-sm"
-                          style={{ color: 'var(--neuron-muted)' }}
-                        >
-                          <EmojiText text={snippet} vendor={emojiVendor} />
-                        </span>
+                    data-active={isSelected ? 'true' : undefined}
+                    data-testid={`brain-tag-filter-${t.normalized}`}
+                    onClick={() =>
+                      setSelectedTag((prev) =>
+                        prev === t.normalized ? null : t.normalized,
                       )
-                    )}
-
-                    <span
-                      className="mt-1 flex flex-wrap items-center gap-2 text-xs tabular-nums"
-                      style={{ color: 'var(--neuron-muted)' }}
-                    >
-                      <span>{formatRelativeTime(note.updatedAt)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {words} {words === 1 ? 'word' : 'words'}
+                    }
+                    className="neuron-tag-chip cursor-pointer px-2 py-0.5 text-xs font-medium"
+                  >
+                    <span className="inline-flex items-center gap-0.5">
+                      <span
+                        aria-hidden="true"
+                        className="font-semibold"
+                        style={{ color: 'var(--neuron-accent)', opacity: 0.72 }}
+                      >
+                        #
                       </span>
-                      {note.pinned && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span style={{ color: 'var(--neuron-accent)' }}>pinned</span>
-                        </>
-                      )}
-                      {hasLock && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span style={{ color: 'var(--neuron-accent)' }}>
-                            {isLockedClosed ? 'locked' : 'unlocked'}
-                          </span>
-                        </>
-                      )}
-                      {isCurrent && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span style={{ color: 'var(--neuron-accent)' }}>open</span>
-                        </>
-                      )}
+                      <span>{t.tag}</span>
+                    </span>
+                    <span className="text-[10px] tabular-nums opacity-55">
+                      {t.count}
                     </span>
                   </button>
-                )}
+                );
+              })}
+            </div>
+          )}
+
+          {filteredActiveNotes.length === 0 ? (
+            <div
+              className="flex flex-col items-start gap-3 rounded-xl border border-dashed px-6 py-8"
+              style={{
+                borderColor: 'var(--neuron-border)',
+                backgroundColor: 'var(--neuron-surface)',
+              }}
+            >
+              <p className="text-sm font-medium" style={{ color: 'var(--neuron-text)' }}>
+                no notes tagged #{activeTagFilter}.
+              </p>
+              <button
+                type="button"
+                onClick={() => setSelectedTag(null)}
+                className="cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors hover:border-[var(--neuron-accent)]"
+                style={{
+                  borderColor: 'var(--neuron-border)',
+                  color: 'var(--neuron-muted)',
+                }}
+              >
+                clear tag filter
+              </button>
+            </div>
+          ) : (
+            <ul
+              data-testid="active-notes-list"
+              className="divide-y divide-[var(--neuron-border)]"
+            >
+              {filteredActiveNotes.map((note, idx) => {
+                const title = getNoteTitle(note.content, note.title);
+                const hasLock = isNoteLocked(note);
+                const isLockedClosed = hasLock && !unlockedNoteIds.has(note.id);
+                const snippet = isLockedClosed ? '' : getNoteSnippet(note.content);
+                const noteTags = isLockedClosed ? [] : getNoteTags(note);
+                const words = countWords(note.content);
+                const isCurrent = note.id === activeNoteId;
+                const isEditing = editingNoteId === note.id;
+
+                return (
+                  <motion.li
+                    key={note.id}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{
+                      duration: 0.16,
+                      delay: Math.min(idx * 0.015, 0.08),
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
+                    className="group -mx-2.5 flex items-start justify-between gap-4 rounded-lg px-2.5 py-4 transition-colors hover:bg-[var(--neuron-surface)]/55"
+                  >
+                    {isEditing ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitNoteRename(note.id);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          aria-label="Rename note title"
+                          data-testid={`rename-input-${note.id}`}
+                          value={editingTitle}
+                          onChange={(e) => setEditingTitle(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              cancelNoteRename();
+                            }
+                          }}
+                          className="min-w-0 flex-1 rounded border bg-transparent px-2.5 py-1 text-base font-medium text-[var(--neuron-text)] focus:outline-none"
+                          style={{
+                            backgroundColor: 'var(--neuron-surface)',
+                            borderColor: 'var(--neuron-accent)',
+                          }}
+                        />
+                        <button
+                          type="submit"
+                          aria-label="Save note title"
+                          data-testid={`rename-save-${note.id}`}
+                          className="neuron-btn-pop cursor-pointer rounded p-1.5"
+                          style={{ color: 'var(--neuron-accent)' }}
+                        >
+                          <Check className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Cancel rename"
+                          onClick={cancelNoteRename}
+                          className="neuron-btn-pop cursor-pointer rounded p-1.5"
+                          style={{ color: 'var(--neuron-muted)' }}
+                        >
+                          <X className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onSelectNote(note.id)}
+                          className="flex w-full cursor-pointer flex-col items-start gap-1 text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--neuron-accent)]"
+                        >
+                          <span className="inline-flex max-w-full items-center gap-2 text-lg font-medium tracking-[-0.015em] text-[var(--neuron-text)] transition-opacity group-hover:opacity-80">
+                            {isCurrent && (
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: 'var(--neuron-accent)' }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            {hasLock && (
+                              <Lock
+                                className="h-3.5 w-3.5 shrink-0"
+                                style={{ color: 'var(--neuron-accent)' }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            {note.icon && (
+                              <span
+                                data-testid={`brain-note-icon-${note.id}`}
+                                className="inline-flex shrink-0 items-center text-base leading-none"
+                              >
+                                <EmojiGlyph emoji={note.icon} vendor={emojiVendor} />
+                              </span>
+                            )}
+                            <span className="truncate">
+                              <EmojiText text={title} vendor={emojiVendor} />
+                            </span>
+                          </span>
+
+                          {isLockedClosed ? (
+                            <span
+                              className="line-clamp-1 max-w-full text-sm italic"
+                              style={{ color: 'var(--neuron-muted)' }}
+                            >
+                              locked note · enter password to view
+                            </span>
+                          ) : (
+                            snippet && (
+                              <span
+                                className="line-clamp-1 max-w-full text-sm"
+                                style={{ color: 'var(--neuron-muted)' }}
+                              >
+                                <EmojiText text={snippet} vendor={emojiVendor} />
+                              </span>
+                            )
+                          )}
+
+                          <span
+                            className="mt-1 flex flex-wrap items-center gap-2 text-xs tabular-nums"
+                            style={{ color: 'var(--neuron-muted)' }}
+                          >
+                            <span>{formatRelativeTime(note.updatedAt)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {words} {words === 1 ? 'word' : 'words'}
+                            </span>
+                            {note.pinned && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span style={{ color: 'var(--neuron-accent)' }}>pinned</span>
+                              </>
+                            )}
+                            {hasLock && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span style={{ color: 'var(--neuron-accent)' }}>
+                                  {isLockedClosed ? 'locked' : 'unlocked'}
+                                </span>
+                              </>
+                            )}
+                            {isCurrent && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span style={{ color: 'var(--neuron-accent)' }}>open</span>
+                              </>
+                            )}
+                          </span>
+                        </button>
+                        {noteTags.length > 0 && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            {noteTags.map((tag) => {
+                              const tagLower = tag.toLowerCase();
+                              const isActiveTag = activeTagFilter === tagLower;
+                              return (
+                                <button
+                                  key={tagLower}
+                                  type="button"
+                                  data-active={isActiveTag ? 'true' : undefined}
+                                  data-testid={`brain-note-tag-${note.id}-${tagLower}`}
+                                  onClick={() =>
+                                    setSelectedTag((prev) =>
+                                      prev === tagLower ? null : tagLower,
+                                    )
+                                  }
+                                  className="neuron-tag-meta cursor-pointer"
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className="font-semibold"
+                                    style={{ color: 'var(--neuron-accent)', opacity: 0.7 }}
+                                  >
+                                    #
+                                  </span>
+                                  <span>{tag}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                 {/* Row actions */}
                 <div className="flex shrink-0 items-center gap-0.5 pt-1 opacity-65 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                   {!isEditing && (
-                    <button
-                      type="button"
-                      data-testid={`rename-note-${note.id}`}
-                      aria-label={`Rename '${title}'`}
-                      title="Rename note"
-                      onClick={() => startEditingNote(note)}
-                      className="neuron-btn-pop cursor-pointer rounded-md p-2 hover:bg-[var(--neuron-surface)] hover:text-[var(--neuron-text)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
-                      style={{ color: 'var(--neuron-muted)' }}
-                    >
-                      <Pencil className="h-4 w-4" aria-hidden="true" />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        data-testid={`brain-emoji-btn-${note.id}`}
+                        aria-label={`Assign emoji icon to '${title}'`}
+                        title={note.icon ? 'Change note icon' : 'Add note icon'}
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setEmojiPickerTarget((prev) =>
+                            prev?.noteId === note.id
+                              ? null
+                              : { noteId: note.id, anchorRect: rect },
+                          );
+                        }}
+                        className="neuron-btn-pop cursor-pointer rounded-md p-2 hover:bg-[var(--neuron-surface)] hover:text-[var(--neuron-text)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+                        style={{
+                          color: note.icon ? 'var(--neuron-accent)' : 'var(--neuron-muted)',
+                        }}
+                      >
+                        <SmilePlus className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`rename-note-${note.id}`}
+                        aria-label={`Rename '${title}'`}
+                        title="Rename note"
+                        onClick={() => startEditingNote(note)}
+                        className="neuron-btn-pop cursor-pointer rounded-md p-2 hover:bg-[var(--neuron-surface)] hover:text-[var(--neuron-text)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+                        style={{ color: 'var(--neuron-muted)' }}
+                      >
+                        <Pencil className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </>
                   )}
 
                   <button
@@ -1454,7 +2033,10 @@ export function LibraryView({
                     aria-label={note.pinned ? `Unpin '${title}'` : `Pin '${title}'`}
                     title={note.pinned ? 'Unpin note' : 'Pin note'}
                     aria-pressed={Boolean(note.pinned)}
-                    onClick={() => onTogglePin(note.id)}
+                    onClick={() => {
+                      if (note.pinned) setPinDeleteNotice(null);
+                      onTogglePin(note.id);
+                    }}
                     className="neuron-btn-pop cursor-pointer rounded-md p-2 hover:bg-[var(--neuron-surface)] hover:text-[var(--neuron-text)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
                     style={{
                       color: note.pinned ? 'var(--neuron-accent)' : 'var(--neuron-muted)',
@@ -1476,10 +2058,31 @@ export function LibraryView({
 
                   <button
                     type="button"
-                    aria-label={`Move '${title}' to trash`}
-                    title="Move to trash"
-                    onClick={() => onDeleteNote(note.id)}
-                    className="neuron-btn-pop cursor-pointer rounded-md p-2 hover:bg-[var(--neuron-surface)] hover:text-[var(--neuron-accent)] focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)]"
+                    data-testid={`library-delete-note-${note.id}`}
+                    aria-label={
+                      note.pinned
+                        ? `Unpin '${title}' before moving to trash`
+                        : `Move '${title}' to trash`
+                    }
+                    aria-disabled={Boolean(note.pinned)}
+                    title={
+                      note.pinned
+                        ? 'Unpin this note before deleting'
+                        : 'Move to trash'
+                    }
+                    onClick={() => {
+                      if (note.pinned) {
+                        setPinDeleteNotice('unpin this note before deleting');
+                        return;
+                      }
+                      setPinDeleteNotice(null);
+                      onDeleteNote(note.id);
+                    }}
+                    className={`neuron-btn-pop rounded-md p-2 focus-visible:outline-2 focus-visible:outline-[var(--neuron-accent)] ${
+                      note.pinned
+                        ? 'cursor-not-allowed opacity-35'
+                        : 'cursor-pointer hover:bg-[var(--neuron-surface)] hover:text-[var(--neuron-accent)]'
+                    }`}
                     style={{ color: 'var(--neuron-muted)' }}
                   >
                     <Trash2 className="h-4 w-4" aria-hidden="true" />
@@ -1488,7 +2091,9 @@ export function LibraryView({
               </motion.li>
             );
           })}
-        </ul>
+            </ul>
+          )}
+        </div>
       )}
 
       {/* Password Lock / Manage Modal */}
@@ -1515,14 +2120,126 @@ export function LibraryView({
 
       <ImageLightbox
         image={
-          lightboxEntry
-            ? (images.find((img) => img.id === lightboxEntry.image.id) ?? lightboxEntry.image)
+          lightboxEntry?.kind === 'photo'
+            ? (images.find((img) => img.id === lightboxEntry.image.id) ??
+              lightboxEntry.image)
             : null
+        }
+        albumImages={
+          lightboxEntry?.kind === 'album'
+            ? lightboxEntry.imageIds
+                .map((id) => images.find((img) => img.id === id))
+                .filter((img): img is StoredImage => Boolean(img))
+            : undefined
+        }
+        initialIndex={
+          lightboxEntry?.kind === 'album' ? lightboxEntry.initialIndex : 0
         }
         palette={palette}
         usageSummary={lightboxEntry?.summary}
         onSaveImage={onUpdateImage}
+        onRenameImage={onRenameImage}
+        onAddImages={
+          lightboxEntry?.kind === 'album' &&
+          onUploadImageFiles &&
+          onUpdateAlbumInNotes
+            ? async (files) => {
+                const added = await onUploadImageFiles(files);
+                if (added.length === 0) return;
+                const prevIds = lightboxEntry.imageIds;
+                const nextIds = [...prevIds, ...added.map((img) => img.id)];
+                const nextItems = nextIds.map((id) => {
+                  const found =
+                    added.find((a) => a.id === id) ??
+                    images.find((img) => img.id === id);
+                  return { imageId: id, alt: found?.name ?? 'image' };
+                });
+                onUpdateAlbumInNotes(prevIds, nextItems);
+                setLightboxEntry({
+                  ...lightboxEntry,
+                  imageIds: nextIds,
+                });
+              }
+            : undefined
+        }
+        onReorderAlbum={
+          lightboxEntry?.kind === 'album' && onUpdateAlbumInNotes
+            ? (fromIndex, toIndex) => {
+                const nextIds = [...lightboxEntry.imageIds];
+                if (
+                  fromIndex < 0 ||
+                  toIndex < 0 ||
+                  fromIndex >= nextIds.length ||
+                  toIndex >= nextIds.length ||
+                  fromIndex === toIndex
+                ) {
+                  return;
+                }
+                const [moved] = nextIds.splice(fromIndex, 1);
+                nextIds.splice(toIndex, 0, moved);
+                const nextItems = nextIds.map((id) => ({
+                  imageId: id,
+                  alt: images.find((img) => img.id === id)?.name ?? 'image',
+                }));
+                onUpdateAlbumInNotes(lightboxEntry.imageIds, nextItems);
+                setLightboxEntry({
+                  ...lightboxEntry,
+                  imageIds: nextIds,
+                });
+              }
+            : undefined
+        }
+        onRemoveFromAlbum={
+          lightboxEntry?.kind === 'album' && onUpdateAlbumInNotes
+            ? (imageId) => {
+                const nextIds = lightboxEntry.imageIds.filter(
+                  (id) => id !== imageId,
+                );
+                const nextItems = nextIds.map((id) => ({
+                  imageId: id,
+                  alt: images.find((img) => img.id === id)?.name ?? 'image',
+                }));
+                onUpdateAlbumInNotes(lightboxEntry.imageIds, nextItems);
+                if (nextIds.length === 0) {
+                  setLightboxEntry(null);
+                } else if (nextIds.length === 1) {
+                  const sole = images.find((img) => img.id === nextIds[0]);
+                  if (sole) {
+                    setLightboxEntry({
+                      kind: 'photo',
+                      image: sole,
+                      summary: lightboxEntry.summary,
+                    });
+                  } else {
+                    setLightboxEntry(null);
+                  }
+                } else {
+                  setLightboxEntry({
+                    ...lightboxEntry,
+                    imageIds: nextIds,
+                  });
+                }
+              }
+            : undefined
+        }
         onClose={() => setLightboxEntry(null)}
+      />
+
+      <NoteEmojiPicker
+        open={Boolean(emojiPickerTarget)}
+        anchorRect={emojiPickerTarget?.anchorRect ?? null}
+        currentIcon={
+          emojiPickerTarget
+            ? notes.find((n) => n.id === emojiPickerTarget.noteId)?.icon
+            : undefined
+        }
+        emojiVendor={emojiVendor}
+        onSelect={(emoji) => {
+          if (emojiPickerTarget) {
+            onUpdateNoteIcon(emojiPickerTarget.noteId, emoji);
+          }
+        }}
+        onClose={() => setEmojiPickerTarget(null)}
       />
     </motion.section>
   );

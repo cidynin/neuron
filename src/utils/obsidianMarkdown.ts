@@ -1,4 +1,44 @@
-import type { ColorPalette } from '../types/neuron';
+import type { ColorPalette, TextAlignMode } from '../types/neuron';
+import { parseDividerLine, type DividerStyle } from './divider';
+
+export const LINE_ALIGN_SUFFIX_REGEX =
+  /\s*<!--\s*align:(left|center|right|justify)\s*-->$/i;
+export const LINE_ALIGN_COMMENT_REGEX =
+  /\s*<!--\s*align:(?:left|center|right|justify)\s*-->/gi;
+
+export function extractLineAlignmentParts(rawLine: string): {
+  core: string;
+  suffix: string;
+  align: TextAlignMode;
+} {
+  const match = rawLine.match(LINE_ALIGN_SUFFIX_REGEX);
+  if (!match || match.index === undefined) {
+    return { core: rawLine, suffix: '', align: 'left' };
+  }
+  const normalized = match[1].toLowerCase() as TextAlignMode;
+  return {
+    core: rawLine.slice(0, match.index),
+    suffix: rawLine.slice(match.index),
+    align: normalized,
+  };
+}
+
+export function parseLineAlignment(rawLine: string): TextAlignMode {
+  return extractLineAlignmentParts(rawLine).align;
+}
+
+export function stripLineAlignmentSuffix(rawLine: string): string {
+  return extractLineAlignmentParts(rawLine).core;
+}
+
+export function applyAlignmentToRawLine(
+  rawLine: string,
+  align: TextAlignMode,
+): string {
+  const { core } = extractLineAlignmentParts(rawLine);
+  if (align === 'left') return core;
+  return `${core} <!-- align:${align} -->`;
+}
 
 export type LineKind =
   | 'heading'
@@ -22,7 +62,29 @@ export interface ParsedLine {
   markerStart: number;
   markerEnd: number;
   checked?: boolean;
+  dividerBase?: string;
+  dividerStyle?: DividerStyle;
+  dividerColor?: string;
+  align?: TextAlignMode;
   bodyStart: number;
+  bodyEnd: number;
+}
+
+export function splitParsedLineParts(parsed: ParsedLine): {
+  prefix: string;
+  bodyMd: string;
+  suffix: string;
+} {
+  const relBodyStart = Math.max(0, parsed.bodyStart - parsed.start);
+  const relBodyEnd = Math.max(
+    relBodyStart,
+    (parsed.bodyEnd ?? parsed.end) - parsed.start,
+  );
+  return {
+    prefix: parsed.raw.slice(0, relBodyStart),
+    bodyMd: parsed.raw.slice(relBodyStart, relBodyEnd),
+    suffix: parsed.raw.slice(relBodyEnd),
+  };
 }
 
 export type InlineTokenKind =
@@ -35,6 +97,7 @@ export type InlineTokenKind =
   | 'strike'
   | 'highlight'
   | 'color'
+  | 'font'
   | 'code'
   | 'wikilink'
   | 'image';
@@ -45,6 +108,7 @@ export interface InlineToken {
   start: number;
   end: number;
   color?: string;
+  font?: string;
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
@@ -82,6 +146,7 @@ export function parseMarkdownLines(text: string): ParsedLine[] {
         markerStart: start,
         markerEnd: end,
         bodyStart: end,
+        bodyEnd: end,
       });
       continue;
     }
@@ -98,12 +163,14 @@ export function parseMarkdownLines(text: string): ParsedLine[] {
         markerStart: start,
         markerEnd: start,
         bodyStart: start,
+        bodyEnd: end,
       });
       continue;
     }
 
-    // Horizontal divider: --- or *** or ___ or standalone --
-    if (/^\s*(?:---|--|\*\*\*|___)\s*$/.test(raw)) {
+    // Horizontal divider: --- or *** or ___ or standalone -- (with optional style/color comment)
+    const parsedDivider = parseDividerLine(raw);
+    if (parsedDivider) {
       result.push({
         lineIndex: i,
         start,
@@ -114,13 +181,21 @@ export function parseMarkdownLines(text: string): ParsedLine[] {
         marker: raw,
         markerStart: start,
         markerEnd: end,
+        dividerBase: parsedDivider.baseMarker,
+        dividerStyle: parsedDivider.style,
+        ...(parsedDivider.color ? { dividerColor: parsedDivider.color } : {}),
         bodyStart: end,
+        bodyEnd: end,
       });
       continue;
     }
 
+    const { core, align } = extractLineAlignmentParts(raw);
+    const bodyEnd = start + core.length;
+    const alignProp = align !== 'left' ? { align } : {};
+
     // Headings: # through ######
-    const headingMatch = raw.match(/^(#{1,6})(\s+)(.*)$/);
+    const headingMatch = core.match(/^(#{1,6})(\s+)(.*)$/);
     if (headingMatch) {
       const marker = headingMatch[1] + headingMatch[2];
       result.push({
@@ -134,13 +209,15 @@ export function parseMarkdownLines(text: string): ParsedLine[] {
         marker,
         markerStart: start,
         markerEnd: start + marker.length,
+        ...alignProp,
         bodyStart: start + marker.length,
+        bodyEnd,
       });
       continue;
     }
 
     // Obsidian & Neuron Task list: [] , [ ] , [x] , - [ ] , * [x]
-    const taskMatch = raw.match(/^(\s*)((?:[-*+]\s+)?\[([ xX]?)\]\s+)(.*)$/);
+    const taskMatch = core.match(/^(\s*)((?:[-*+]\s+)?\[([ xX]?)\]\s+)(.*)$/);
     if (taskMatch) {
       const indent = taskMatch[1];
       const marker = taskMatch[2];
@@ -158,13 +235,15 @@ export function parseMarkdownLines(text: string): ParsedLine[] {
         markerStart,
         markerEnd,
         checked,
+        ...alignProp,
         bodyStart: markerEnd,
+        bodyEnd,
       });
       continue;
     }
 
     // Bulleted list: * , - , +
-    const bulletMatch = raw.match(/^(\s*)([*-+]\s+)(.*)$/);
+    const bulletMatch = core.match(/^(\s*)([*-+]\s+)(.*)$/);
     if (bulletMatch) {
       const indent = bulletMatch[1];
       const marker = bulletMatch[2];
@@ -180,13 +259,15 @@ export function parseMarkdownLines(text: string): ParsedLine[] {
         marker,
         markerStart,
         markerEnd,
+        ...alignProp,
         bodyStart: markerEnd,
+        bodyEnd,
       });
       continue;
     }
 
     // Ordered list: 1. , 2. , etc.
-    const orderedMatch = raw.match(/^(\s*)(\d+\.\s+)(.*)$/);
+    const orderedMatch = core.match(/^(\s*)(\d+\.\s+)(.*)$/);
     if (orderedMatch) {
       const indent = orderedMatch[1];
       const marker = orderedMatch[2];
@@ -202,13 +283,15 @@ export function parseMarkdownLines(text: string): ParsedLine[] {
         marker,
         markerStart,
         markerEnd,
+        ...alignProp,
         bodyStart: markerEnd,
+        bodyEnd,
       });
       continue;
     }
 
     // Blockquote: > quote
-    const quoteMatch = raw.match(/^(\s*)(>\s?)(.*)$/);
+    const quoteMatch = core.match(/^(\s*)(>\s?)(.*)$/);
     if (quoteMatch) {
       const indent = quoteMatch[1];
       const marker = quoteMatch[2];
@@ -224,7 +307,9 @@ export function parseMarkdownLines(text: string): ParsedLine[] {
         marker,
         markerStart,
         markerEnd,
+        ...alignProp,
         bodyStart: markerEnd,
+        bodyEnd,
       });
       continue;
     }
@@ -239,7 +324,9 @@ export function parseMarkdownLines(text: string): ParsedLine[] {
       marker: '',
       markerStart: start,
       markerEnd: start,
+      ...alignProp,
       bodyStart: start,
+      bodyEnd,
     });
   }
 
@@ -247,7 +334,7 @@ export function parseMarkdownLines(text: string): ParsedLine[] {
 }
 
 const INLINE_PATTERN =
-  '(!\\[[^\\]\\n]*\\]\\(neuron-img://[a-zA-Z0-9_-]+\\)|\\{color:#[0-9a-fA-F]{3,8}\\}[\\s\\S]*?\\{/color\\}|<u>[^<\\n]+?</u>|`[^`\\n]+`|\\*\\*\\*[^*\\n]+?\\*\\*\\*|___[^_\\n]+?___|\\*\\*[^*\\n]+?\\*\\*|__[^_\\n]+?__|\\+\\+[^+\\n]+?\\+\\+|\\*[^*\\s][^*\\n]*?\\*|\\*[^*\\s]\\*|_[^_\\s][^_\\n]*?_|~~[^~\\n]+?~~|==[^=\\n]+?==|\\[\\[[^\\]\\n]+?\\]\\])';
+  '(!\\[[^\\]\\n]*\\]\\(neuron-img://[a-zA-Z0-9_-]+\\)|\\{font:[a-zA-Z0-9_-]+\\}[\\s\\S]*?\\{/font\\}|\\{color:#[0-9a-fA-F]{3,8}\\}[\\s\\S]*?\\{/color\\}|<u>[^<\\n]+?</u>|`[^`\\n]+`|\\*\\*\\*[^*\\n]+?\\*\\*\\*|___[^_\\n]+?___|\\*\\*[^*\\n]+?\\*\\*|__[^_\\n]+?__|\\+\\+[^+\\n]+?\\+\\+|\\*[^*\\s][^*\\n]*?\\*|\\*[^*\\s]\\*|_[^_\\s][^_\\n]*?_|~~[^~\\n]+?~~|==[^=\\n]+?==|\\[\\[[^\\]\\n]+?\\]\\])';
 
 export function parseInlineMarkdown(
   segment: string,
@@ -281,6 +368,7 @@ export function parseInlineMarkdown(
       closeLen: number,
       kind: InlineTokenKind,
       color?: string,
+      font?: string,
     ) => {
       const innerStart = absStart + openLen;
       const innerEnd = absEnd - closeLen;
@@ -295,6 +383,7 @@ export function parseInlineMarkdown(
 
       const supportsNesting =
         kind === 'color' ||
+        kind === 'font' ||
         kind === 'bold' ||
         kind === 'italic' ||
         kind === 'bold-italic' ||
@@ -319,12 +408,14 @@ export function parseInlineMarkdown(
           const inherited: InlineToken = {
             ...innerTok,
             kind:
-              innerTok.kind === 'text' && kind !== 'color'
+              innerTok.kind === 'text' && kind !== 'color' && kind !== 'font'
                 ? kind
                 : innerTok.kind,
           };
           if (kind === 'color' && color && !inherited.color) {
             inherited.color = color;
+          } else if (kind === 'font' && font && !inherited.font) {
+            inherited.font = font;
           } else if (kind === 'bold') {
             inherited.bold = true;
           } else if (kind === 'italic') {
@@ -347,7 +438,14 @@ export function parseInlineMarkdown(
           text: innerText,
           start: innerStart,
           end: innerEnd,
+          ...(kind === 'bold' ? { bold: true } : {}),
+          ...(kind === 'italic' ? { italic: true } : {}),
+          ...(kind === 'bold-italic' ? { bold: true, italic: true } : {}),
+          ...(kind === 'underline' ? { underline: true } : {}),
+          ...(kind === 'strike' ? { strike: true } : {}),
+          ...(kind === 'highlight' ? { highlight: true } : {}),
           ...(color ? { color } : {}),
+          ...(font ? { font } : {}),
         });
       }
 
@@ -381,6 +479,12 @@ export function parseInlineMarkdown(
           end: absEnd,
         });
       }
+    } else if (raw.startsWith('{font:')) {
+      const closeBrace = raw.indexOf('}');
+      const fontId = raw.slice('{font:'.length, closeBrace);
+      const openLen = closeBrace + 1;
+      const closeLen = '{/font}'.length;
+      pushDelimitedBounds(openLen, closeLen, 'font', undefined, fontId);
     } else if (raw.startsWith('{color:')) {
       const closeBrace = raw.indexOf('}');
       const colorHex = raw.slice('{color:'.length, closeBrace);
@@ -503,13 +607,14 @@ export function applyEnterContinuation(
   const nextNewline = text.indexOf('\n', selectionStart);
   const lineEnd = nextNewline === -1 ? text.length : nextNewline;
   const currentLine = text.slice(lineStart, lineEnd);
+  const { core: currentCore } = extractLineAlignmentParts(currentLine);
   const beforeCursorOnLine = text.slice(lineStart, selectionStart);
 
   // 1. Task list continuation: [] , [ ] , - [ ] , * [x]
-  const taskMatch = currentLine.match(/^(\s*)((?:[-*+]\s+)?\[[ xX]?\])\s(.*)$/);
+  const taskMatch = currentCore.match(/^(\s*)((?:[-*+]\s+)?\[[ xX]?\])\s(.*)$/);
   if (taskMatch) {
     const [, indent, prefix, body] = taskMatch;
-    if (body.trim() === '' && beforeCursorOnLine === currentLine) {
+    if (body.trim() === '' && beforeCursorOnLine === currentCore) {
       const nextText = text.slice(0, lineStart) + text.slice(lineEnd);
       return { text: nextText, selectionStart: lineStart, selectionEnd: lineStart };
     }
@@ -524,10 +629,10 @@ export function applyEnterContinuation(
   }
 
   // 2. Bulleted list continuation: * , - , +
-  const bulletMatch = currentLine.match(/^(\s*)([*-+])\s(.*)$/);
+  const bulletMatch = currentCore.match(/^(\s*)([*-+])\s(.*)$/);
   if (bulletMatch) {
     const [, indent, bullet, body] = bulletMatch;
-    if (body.trim() === '' && beforeCursorOnLine === currentLine) {
+    if (body.trim() === '' && beforeCursorOnLine === currentCore) {
       const nextText = text.slice(0, lineStart) + text.slice(lineEnd);
       return { text: nextText, selectionStart: lineStart, selectionEnd: lineStart };
     }
@@ -539,10 +644,10 @@ export function applyEnterContinuation(
   }
 
   // 3. Ordered list continuation: 1. , 2. , etc.
-  const orderedMatch = currentLine.match(/^(\s*)(\d+)\.\s(.*)$/);
+  const orderedMatch = currentCore.match(/^(\s*)(\d+)\.\s(.*)$/);
   if (orderedMatch) {
     const [, indent, numStr, body] = orderedMatch;
-    if (body.trim() === '' && beforeCursorOnLine === currentLine) {
+    if (body.trim() === '' && beforeCursorOnLine === currentCore) {
       const nextText = text.slice(0, lineStart) + text.slice(lineEnd);
       return { text: nextText, selectionStart: lineStart, selectionEnd: lineStart };
     }
@@ -555,10 +660,10 @@ export function applyEnterContinuation(
   }
 
   // 4. Blockquote continuation: >
-  const quoteMatch = currentLine.match(/^(\s*)>\s?(.*)$/);
+  const quoteMatch = currentCore.match(/^(\s*)>\s?(.*)$/);
   if (quoteMatch) {
     const [, indent, body] = quoteMatch;
-    if (body.trim() === '' && beforeCursorOnLine === currentLine) {
+    if (body.trim() === '' && beforeCursorOnLine === currentCore) {
       const nextText = text.slice(0, lineStart) + text.slice(lineEnd);
       return { text: nextText, selectionStart: lineStart, selectionEnd: lineStart };
     }
@@ -716,46 +821,53 @@ export function applyHeadingToRawLine(
   rawLine: string,
   level: 1 | 2 | 3,
 ): string {
-  const headingMatch = rawLine.match(/^(#{1,6})\s+(.*)$/);
+  const { core, suffix } = extractLineAlignmentParts(rawLine);
+  const headingMatch = core.match(/^(#{1,6})\s+(.*)$/);
   const targetHashes = '#'.repeat(level);
   if (headingMatch) {
     if (headingMatch[1] === targetHashes) {
       // Toggle off same heading level back to body text
-      return headingMatch[2];
+      return headingMatch[2] + suffix;
     }
-    return `${targetHashes} ${headingMatch[2]}`;
+    return `${targetHashes} ${headingMatch[2]}${suffix}`;
   }
-  const strippedPrefix = rawLine.replace(
+  const strippedPrefix = core.replace(
     /^(\s*)(?:(?:[-*+]\s+)?\[[ xX]?\]|[*-+]|\d+\.|>)\s+/,
     '',
   );
-  return `${targetHashes} ${strippedPrefix}`;
+  return `${targetHashes} ${strippedPrefix}${suffix}`;
 }
 
 export function toggleRawLinePrefix(
   rawLine: string,
   kind: 'bullet' | 'ordered' | 'task' | 'quote',
 ): string {
-  const withoutPrefix = rawLine.replace(
+  const { core, suffix } = extractLineAlignmentParts(rawLine);
+  const withoutPrefix = core.replace(
     /^(?:#{1,6}\s+|(?:\s*(?:(?:[-*+]\s+)?\[[ xX]?\]\s+|[*-+]\s+|\d+\.\s+|>\s?)))/,
     '',
   );
   if (kind === 'bullet') {
-    return /^\s*[*-+]\s+/.test(rawLine) && !/^\s*[*-+]\s+\[/.test(rawLine)
-      ? withoutPrefix
-      : `* ${withoutPrefix}`;
+    const transformed =
+      /^\s*[*-+]\s+/.test(core) && !/^\s*[*-+]\s+\[/.test(core)
+        ? withoutPrefix
+        : `* ${withoutPrefix}`;
+    return transformed + suffix;
   }
   if (kind === 'ordered') {
-    return /^\s*\d+\.\s+/.test(rawLine)
+    const transformed = /^\s*\d+\.\s+/.test(core)
       ? withoutPrefix
       : `1. ${withoutPrefix}`;
+    return transformed + suffix;
   }
   if (kind === 'task') {
-    return /^\s*(?:[-*+]\s+)?\[[ xX]?\]\s+/.test(rawLine)
+    const transformed = /^\s*(?:[-*+]\s+)?\[[ xX]?\]\s+/.test(core)
       ? withoutPrefix
       : `[] ${withoutPrefix}`;
+    return transformed + suffix;
   }
-  return /^\s*>\s?/.test(rawLine) ? withoutPrefix : `> ${withoutPrefix}`;
+  const transformed = /^\s*>\s?/.test(core) ? withoutPrefix : `> ${withoutPrefix}`;
+  return transformed + suffix;
 }
 
 export function applyBackspaceListExit(

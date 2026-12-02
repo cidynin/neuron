@@ -1,4 +1,5 @@
 import type { ColorPalette, FontOption, PaletteId, SoundOption } from '../types/neuron';
+import { buildPaletteFromColors } from '../utils/paletteLink';
 
 export const FONT_OPTIONS: FontOption[] = [
   {
@@ -14,16 +15,88 @@ export const FONT_OPTIONS: FontOption[] = [
     cssFamily: "'Google Sans Code', ui-monospace, SFMono-Regular, monospace",
   },
   {
-    id: 'plex-serif',
-    label: 'editorial',
-    familyLabel: 'IBM Plex Serif',
-    cssFamily: "'IBM Plex Serif', Georgia, Cambria, serif",
-  },
-  {
     id: 'serif',
     label: 'serif',
     familyLabel: 'Lora',
     cssFamily: "'Lora', Georgia, Cambria, serif",
+  },
+  {
+    id: 'gaegu',
+    label: 'gaegu',
+    familyLabel: 'Gaegu',
+    cssFamily: "'Gaegu', cursive, system-ui, sans-serif",
+  },
+  {
+    id: 'varela-round',
+    label: 'varela round',
+    familyLabel: 'Varela Round',
+    cssFamily: "'Varela Round', system-ui, -apple-system, sans-serif",
+  },
+  {
+    id: 'montserrat',
+    label: 'montserrat',
+    familyLabel: 'Montserrat',
+    cssFamily: "'Montserrat', system-ui, -apple-system, sans-serif",
+  },
+  {
+    id: 'crimson-pro',
+    label: 'crimson pro',
+    familyLabel: 'Crimson Pro',
+    cssFamily: "'Crimson Pro', Georgia, Cambria, serif",
+  },
+  {
+    id: 'fraunces',
+    label: 'fraunces',
+    familyLabel: 'Fraunces',
+    cssFamily: "'Fraunces', Georgia, Cambria, serif",
+  },
+  {
+    id: 'space-grotesk',
+    label: 'space grotesk',
+    familyLabel: 'Space Grotesk',
+    cssFamily: "'Space Grotesk', system-ui, -apple-system, sans-serif",
+  },
+  {
+    id: 'barlow',
+    label: 'barlow',
+    familyLabel: 'Barlow',
+    cssFamily: "'Barlow', system-ui, -apple-system, sans-serif",
+  },
+  {
+    id: 'sora',
+    label: 'sora',
+    familyLabel: 'Sora',
+    cssFamily: "'Sora', system-ui, -apple-system, sans-serif",
+  },
+  {
+    id: 'instrument-sans',
+    label: 'instrument sans',
+    familyLabel: 'Instrument Sans',
+    cssFamily: "'Instrument Sans', system-ui, -apple-system, sans-serif",
+  },
+  {
+    id: 'fredoka',
+    label: 'fredoka',
+    familyLabel: 'Fredoka',
+    cssFamily: "'Fredoka', system-ui, -apple-system, sans-serif",
+  },
+  {
+    id: 'instrument-serif',
+    label: 'instrument serif',
+    familyLabel: 'Instrument Serif',
+    cssFamily: "'Instrument Serif', Georgia, Cambria, serif",
+  },
+  {
+    id: 'dm-serif-display',
+    label: 'dm serif display',
+    familyLabel: 'DM Serif Display',
+    cssFamily: "'DM Serif Display', Georgia, Cambria, serif",
+  },
+  {
+    id: 'averia-serif-libre',
+    label: 'averia serif libre',
+    familyLabel: 'Averia Serif Libre',
+    cssFamily: "'Averia Serif Libre', Georgia, Cambria, serif",
   },
 ];
 
@@ -183,6 +256,54 @@ export const PALETTES: ColorPalette[] = [
     border: '#708028',
     selection: 'rgba(160, 168, 64, 0.42)',
   },
+  {
+    ...buildPaletteFromColors("y's neutral green", ['#004c3d', '#ffeaf9'], {
+      id: 'ys-neutral-green',
+    }),
+    isCustom: false,
+  },
+  {
+    ...buildPaletteFromColors('inabakumori-3', ['#000000', '#b2b2b2', '#ffffff'], {
+      id: 'inabakumori-3',
+    }),
+    isCustom: false,
+  },
+  {
+    ...buildPaletteFromColors('tyndustre 220422 01', ['#ffffeb', '#323d4f', '#d9243c'], {
+      id: 'tyndustre-220422-01',
+    }),
+    isCustom: false,
+  },
+  {
+    ...buildPaletteFromColors('razz candy', ['#073467', '#ea6d6d', '#ffbc36'], {
+      id: 'razz-candy',
+    }),
+    isCustom: false,
+  },
+  {
+    ...buildPaletteFromColors('simple mushroom', ['#ffffff', '#afbfd2', '#9e2835'], {
+      id: 'simple-mushroom',
+    }),
+    isCustom: false,
+  },
+  {
+    ...buildPaletteFromColors('strawberry sundae', ['#f6f2ff', '#ffa6d5', '#e43947'], {
+      id: 'strawberry-sundae',
+    }),
+    isCustom: false,
+  },
+  {
+    ...buildPaletteFromColors('plaid', ['#f2eae6', '#0091d9', '#14185c'], {
+      id: 'plaid',
+    }),
+    isCustom: false,
+  },
+  {
+    ...buildPaletteFromColors('taliwan', ['#f2eef1', '#ffa7bf', '#ec7d9b', '#e64667'], {
+      id: 'taliwan',
+    }),
+    isCustom: false,
+  },
 ];
 
 export function getPaletteById(
@@ -205,4 +326,20 @@ export function getFontById(
     FONT_OPTIONS.find((f) => f.id === id) ??
     FONT_OPTIONS[0]
   );
+}
+
+export function resolveFontCssFamily(
+  fontId: string,
+  customFonts: FontOption[] = [],
+): string | undefined {
+  const needle = fontId.trim().toLowerCase();
+  if (!needle) return undefined;
+  const matched =
+    customFonts.find(
+      (f) => f.id.toLowerCase() === needle || f.familyLabel.toLowerCase() === needle,
+    ) ??
+    FONT_OPTIONS.find(
+      (f) => f.id.toLowerCase() === needle || f.familyLabel.toLowerCase() === needle,
+    );
+  return matched?.cssFamily;
 }

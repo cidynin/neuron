@@ -5,14 +5,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
-import { Lock, LockOpen, Search } from 'lucide-react';
+import { BookOpen, Eye, EyeOff, History, Lock, LockOpen, Search } from 'lucide-react';
 import { EditorCanvas } from './components/EditorCanvas';
+import { InsightsBar, type AnimatedInsightMetric } from './components/InsightsBar';
 import { LibraryView } from './components/LibraryView';
 import { MenuView } from './components/MenuView';
 import { NeuronStar } from './components/NeuronStar';
+import { NoteHistoryPopover } from './components/NoteHistoryPopover';
+import { NoteIntroHeader } from './components/NoteIntroHeader';
 import { NoteLockModal } from './components/NoteLockModal';
+import { OnboardingFlow } from './components/OnboardingFlow';
+import { GlobalJewelCrestOverlay } from './components/GlobalJewelCrestOverlay';
 import { SpotlightSearchModal } from './components/SpotlightSearchModal';
-import { getFontById, getPaletteById } from './data/palettes';
+import { FONT_OPTIONS, getFontById, getPaletteById } from './data/palettes';
 import {
   getLineSpacingById,
   getTextSizeById,
@@ -27,9 +32,12 @@ import type {
   EmojiVendorId,
   FontId,
   FontOption,
+  HarperDialectId,
   LineSpacing,
   NeuronPreferences,
   Note,
+  PageDesignPattern,
+  PageDesignSize,
   PaletteId,
   PixelCanvasSize,
   ScrollbarStyle,
@@ -37,16 +45,22 @@ import type {
   SoundVolume,
   TextSize,
   TextWidth,
+  TimeFormat,
   UiSize,
 } from './types/neuron';
 import { getEmojiVendorById } from './utils/emojiVendor';
+import { applyPaletteFavicon } from './utils/favicon';
 import { injectFontStylesheet } from './utils/fontLink';
 import {
   extractHistoryImageIds,
+  extractRevisionImageIds,
   pushNoteHistory,
+  recordNoteRevision,
   redoNoteHistory,
+  restoreNoteRevision,
   undoNoteHistory,
   type NoteHistoryMap,
+  type NoteRevisionMap,
 } from './utils/history';
 import {
   deleteStoredImage,
@@ -55,10 +69,12 @@ import {
   saveStoredImage,
 } from './utils/imageDb';
 import {
+  extractAlbumBlocksFromContent,
   extractImageReferences,
   insertImageMarkdownAtCaret,
   removeImageReferenceFromContent,
   sanitizeImageAlt,
+  serializeAlbumMarkdown,
   type StoredImage,
 } from './utils/images';
 import {
@@ -71,6 +87,7 @@ import {
   computeDocumentInsights,
   createNote,
   emptyTrash,
+  formatInsightDate,
   getActiveNotes,
   getNoteTitle,
   moveAllActiveToTrash,
@@ -80,7 +97,11 @@ import {
   restoreNoteFromTrash,
   toggleNotePin,
   updateNoteContent,
+  updateNoteDescriptionInList,
+  updateNoteIcon,
+  updateNoteTags,
 } from './utils/notes';
+import { getPageDesignStyle } from './utils/pageDesign';
 import {
   deleteCustomSoundPack,
   loadCustomSoundPacks,
@@ -92,13 +113,19 @@ import {
 } from './utils/soundEngine';
 import {
   loadInitialWorkspace,
+  loadNoteRevisions,
   saveActiveNoteId,
   saveCustomDictionary,
   saveCustomFonts,
   saveCustomPalettes,
+  saveNoteRevisions,
   saveNotes,
+  saveOnboardingCompleted,
   savePreferences,
+  shouldShowInitialOnboarding,
 } from './utils/storage';
+import { matchGlobalShortcut } from './utils/shortcuts';
+import { collectAllTagsWithCounts } from './utils/tags';
 
 export default function App() {
   const initial = useMemo(() => loadInitialWorkspace(), []);
@@ -114,13 +141,26 @@ export default function App() {
   );
   const [customSounds, setCustomSounds] = useState<CustomSoundPack[]>([]);
   const [historyMap, setHistoryMap] = useState<NoteHistoryMap>({});
+  const [revisionsMap, setRevisionsMap] = useState<NoteRevisionMap>(() =>
+    loadNoteRevisions(),
+  );
   const [images, setImages] = useState<StoredImage[]>([]);
   const [view, setView] = useState<AppView>('editor');
   const [libraryTab, setLibraryTab] = useState<'notes' | 'gallery' | 'trash'>('notes');
   const [unlockedNoteIds, setUnlockedNoteIds] = useState<Set<string>>(() => new Set());
   const [spotlightOpen, setSpotlightOpen] = useState(false);
+  const [spotlightInitialQuery, setSpotlightInitialQuery] = useState('');
   const [noteLockModalOpen, setNoteLockModalOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() =>
+    shouldShowInitialOnboarding(),
+  );
+  const [historyPopoverAnchor, setHistoryPopoverAnchor] = useState<DOMRect | null>(null);
+  const [shortcutsSignal, setShortcutsSignal] = useState<{
+    nonce: number;
+    mode: 'open' | 'toggle';
+  } | null>(null);
   const [editorUnlockPass, setEditorUnlockPass] = useState('');
+  const [showEditorUnlockPass, setShowEditorUnlockPass] = useState(false);
   const [editorUnlockError, setEditorUnlockError] = useState<string | null>(null);
   const [editorUnlockBusy, setEditorUnlockBusy] = useState(false);
   const [focusLineRequest, setFocusLineRequest] = useState<{
@@ -131,8 +171,12 @@ export default function App() {
   const imagesReadyRef = useRef(false);
   const imagesRef = useRef<StoredImage[]>(images);
   imagesRef.current = images;
+  const notesRef = useRef<Note[]>(notes);
+  notesRef.current = notes;
   const historyMapRef = useRef<NoteHistoryMap>(historyMap);
   historyMapRef.current = historyMap;
+  const revisionsMapRef = useRef<NoteRevisionMap>(revisionsMap);
+  revisionsMapRef.current = revisionsMap;
 
   const activeNotes = useMemo(() => getActiveNotes(notes), [notes]);
 
@@ -140,10 +184,17 @@ export default function App() {
     () => activeNotes.find((n) => n.id === activeNoteId) ?? activeNotes[0],
     [activeNotes, activeNoteId],
   );
+  const activeNoteIdRef = useRef<string>(activeNote?.id ?? activeNoteId);
+  activeNoteIdRef.current = activeNote?.id ?? activeNoteId;
 
   const activePalette = useMemo(
     () => getPaletteById(preferences.palette, customPalettes),
     [preferences.palette, customPalettes],
+  );
+
+  const allAvailableFonts = useMemo(
+    () => [...FONT_OPTIONS, ...customFonts],
+    [customFonts],
   );
 
   const activeFont = useMemo(
@@ -227,6 +278,10 @@ export default function App() {
       for (const hid of historyIds) {
         usedIds.add(hid);
       }
+      const revisionIds = extractRevisionImageIds(revisionsMap);
+      for (const rid of revisionIds) {
+        usedIds.add(rid);
+      }
       setImages((prev) => {
         const orphaned = prev.filter((img) => !usedIds.has(img.id));
         if (orphaned.length === 0) return prev;
@@ -237,7 +292,7 @@ export default function App() {
       });
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [notes, historyMap]);
+  }, [notes, historyMap, revisionsMap]);
 
   // Sync OS-wide font, pointer skin, independent UI/editor sizes, line spacing, and palette CSS variables
   useEffect(() => {
@@ -273,6 +328,7 @@ export default function App() {
       ),
     );
     root.dataset.scrollbar = preferences.scrollbarStyle;
+    applyPaletteFavicon(activePalette);
   }, [
     activePalette,
     activeFont,
@@ -285,9 +341,17 @@ export default function App() {
 
   useEffect(() => {
     setEditorUnlockPass('');
+    setShowEditorUnlockPass(false);
     setEditorUnlockError(null);
     setNoteLockModalOpen(false);
+    setHistoryPopoverAnchor(null);
   }, [activeNote?.id]);
+
+  useEffect(() => {
+    if (view !== 'editor') {
+      setHistoryPopoverAnchor(null);
+    }
+  }, [view]);
 
   // Persist workspace state + debounced notes saving + silent flush on unload/tab hide
   const latestStateRef = useRef({
@@ -297,6 +361,7 @@ export default function App() {
     customPalettes,
     customFonts,
     customDictionary,
+    revisionsMap,
   });
   latestStateRef.current = {
     notes,
@@ -305,6 +370,7 @@ export default function App() {
     customPalettes,
     customFonts,
     customDictionary,
+    revisionsMap,
   };
 
   useEffect(() => {
@@ -313,6 +379,13 @@ export default function App() {
     }, 220);
     return () => window.clearTimeout(timer);
   }, [notes]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveNoteRevisions(revisionsMap);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [revisionsMap]);
 
   useEffect(() => {
     if (activeNote) {
@@ -345,6 +418,7 @@ export default function App() {
       saveCustomPalettes(snap.customPalettes);
       saveCustomFonts(snap.customFonts);
       saveCustomDictionary(snap.customDictionary);
+      saveNoteRevisions(snap.revisionsMap);
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -363,32 +437,76 @@ export default function App() {
     setView((prev) => (prev === 'editor' ? 'menu' : 'editor'));
   }, []);
 
-  // Global keyboard shortcuts: Cmd/Ctrl+K or Cmd/Ctrl+Shift+F opens Spotlight Search;
-  // Escape closes modals or toggles menu
+  const handleNewNote = useCallback(() => {
+    const fresh = createNote('');
+    setNotes((prev) => [fresh, ...prev]);
+    setActiveNoteId(fresh.id);
+    setUnlockedNoteIds((prev) => (prev.size > 0 ? new Set() : prev));
+    setView('editor');
+  }, []);
+
+  // Global keyboard shortcuts: menu toggle, library toggle, new note, Spotlight search, shortcuts help, Escape
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      if (mod && (e.key.toLowerCase() === 'k' || (e.shiftKey && e.key.toLowerCase() === 'f'))) {
-        e.preventDefault();
-        setSpotlightOpen((prev) => !prev);
-        return;
-      }
+      if (e.isComposing) return;
+
+      const hasOtherDialog = Boolean(
+        document.querySelector('[role="dialog"]:not([data-testid="spotlight-search-modal"])'),
+      );
+
       if (e.key === 'Escape') {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[data-testid^="table-box-"], [data-testid^="box-cell-"]')) {
+          return;
+        }
         if (noteLockModalOpen) {
           e.preventDefault();
           setNoteLockModalOpen(false);
           return;
         }
-        if (spotlightOpen) {
+        if (spotlightOpen || hasOtherDialog) {
           return;
         }
         e.preventDefault();
         handleToggleMenu();
+        return;
+      }
+
+      if (noteLockModalOpen || hasOtherDialog) return;
+
+      const action = matchGlobalShortcut(e);
+      if (!action) return;
+
+      if (spotlightOpen && action !== 'toggle-search') {
+        return;
+      }
+
+      e.preventDefault();
+      if (action === 'toggle-search') {
+        setSpotlightOpen((prev) => !prev);
+      } else if (action === 'toggle-menu') {
+        setView((prev) => (prev === 'menu' ? 'editor' : 'menu'));
+      } else if (action === 'toggle-library') {
+        setView((prev) => {
+          if (prev === 'library') return 'editor';
+          setLibraryTab('notes');
+          return 'library';
+        });
+      } else if (action === 'new-note') {
+        handleNewNote();
+      } else if (action === 'toggle-shortcuts-help') {
+        const nonce = Date.now() + Math.random();
+        if (view === 'menu') {
+          setShortcutsSignal({ nonce, mode: 'toggle' });
+        } else {
+          setShortcutsSignal({ nonce, mode: 'open' });
+          setView('menu');
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleMenu, noteLockModalOpen, spotlightOpen]);
+  }, [handleNewNote, handleToggleMenu, noteLockModalOpen, spotlightOpen, view]);
 
   const recordHistoryAndSetContent = useCallback(
     (
@@ -398,12 +516,40 @@ export default function App() {
       options: { discrete?: boolean; coalesceKey?: string } = {},
     ) => {
       if (prevContent === nextContent) return;
+      const target = notesRef.current.find((n) => n.id === noteId);
       setHistoryMap((prev) => ({
         ...prev,
         [noteId]: pushNoteHistory(prev[noteId], prevContent, nextContent, {
           discrete: options.discrete,
           coalesceKey: options.coalesceKey,
         }),
+      }));
+      setRevisionsMap((prev) => ({
+        ...prev,
+        [noteId]: recordNoteRevision(
+          prev[noteId],
+          {
+            content: nextContent,
+            title: target?.title,
+            description: target?.description,
+            icon: target?.icon,
+            tags: target?.tags,
+          },
+          {
+            discrete: options.discrete,
+            coalesceKey: options.coalesceKey,
+            initialSnapshot: target
+              ? {
+                  content: prevContent,
+                  title: target.title,
+                  description: target.description,
+                  icon: target.icon,
+                  tags: target.tags,
+                  timestamp: target.updatedAt,
+                }
+              : undefined,
+          },
+        ),
       }));
       setNotes((prev) => updateNoteContent(prev, noteId, nextContent));
     },
@@ -415,15 +561,17 @@ export default function App() {
       nextContent: string,
       options: { discrete?: boolean; coalesceKey?: string } = {},
     ) => {
-      if (!activeNote) return;
+      const targetId = activeNoteIdRef.current;
+      const target = notesRef.current.find((n) => n.id === targetId && !n.deletedAt);
+      if (!target) return;
       recordHistoryAndSetContent(
-        activeNote.id,
-        activeNote.content,
+        target.id,
+        target.content,
         nextContent,
         options,
       );
     },
-    [activeNote, recordHistoryAndSetContent],
+    [recordHistoryAndSetContent],
   );
 
   const handleUndo = useCallback((): string | null => {
@@ -450,14 +598,10 @@ export default function App() {
     return res.nextContent;
   }, [activeNote]);
 
-  const handleNewNote = useCallback(() => {
-    const fresh = createNote('');
-    setNotes((prev) => [fresh, ...prev]);
-    setActiveNoteId(fresh.id);
-    setView('editor');
-  }, []);
-
   const handleSelectNote = useCallback((noteId: string, lineNumber?: number) => {
+    if (noteId !== activeNoteIdRef.current) {
+      setUnlockedNoteIds((prev) => (prev.size > 0 ? new Set() : prev));
+    }
     setActiveNoteId(noteId);
     setView('editor');
     if (lineNumber !== undefined) {
@@ -469,6 +613,7 @@ export default function App() {
     const imported = createNote(content);
     setNotes((prev) => [imported, ...prev]);
     setActiveNoteId(imported.id);
+    setUnlockedNoteIds((prev) => (prev.size > 0 ? new Set() : prev));
     setView('editor');
   }, []);
 
@@ -485,18 +630,125 @@ export default function App() {
   }, []);
 
   const handleRenameNote = useCallback((noteId: string, nextTitle: string) => {
+    const target = notesRef.current.find((n) => n.id === noteId);
+    const trimmed = nextTitle.trim();
+    const cleanedTitle = trimmed.length > 0 ? trimmed : undefined;
+    if (target && (target.title ?? '') !== (cleanedTitle ?? '')) {
+      setRevisionsMap((prev) => ({
+        ...prev,
+        [noteId]: recordNoteRevision(
+          prev[noteId],
+          {
+            content: target.content,
+            title: cleanedTitle,
+            description: target.description,
+            icon: target.icon,
+            tags: target.tags,
+          },
+          {
+            discrete: true,
+            initialSnapshot: {
+              content: target.content,
+              title: target.title,
+              description: target.description,
+              icon: target.icon,
+              tags: target.tags,
+              timestamp: target.updatedAt,
+            },
+          },
+        ),
+      }));
+    }
     setNotes((prev) => renameNoteInList(prev, noteId, nextTitle));
+  }, []);
+
+  const handleIntroTitleChange = useCallback((noteId: string, nextTitle: string) => {
+    const target = notesRef.current.find((n) => n.id === noteId);
+    const rawTitle = nextTitle.length > 0 ? nextTitle : undefined;
+    if (target && (target.title ?? '') !== (rawTitle ?? '')) {
+      setRevisionsMap((prev) => ({
+        ...prev,
+        [noteId]: recordNoteRevision(
+          prev[noteId],
+          {
+            content: target.content,
+            title: rawTitle,
+            description: target.description,
+            icon: target.icon,
+            tags: target.tags,
+          },
+          {
+            coalesceKey: 'intro-title',
+            initialSnapshot: {
+              content: target.content,
+              title: target.title,
+              description: target.description,
+              icon: target.icon,
+              tags: target.tags,
+              timestamp: target.updatedAt,
+            },
+          },
+        ),
+      }));
+    }
+    setNotes((prev) =>
+      prev.map((n) =>
+        n.id === noteId
+          ? {
+              ...n,
+              title: rawTitle,
+              updatedAt: Date.now(),
+            }
+          : n,
+      ),
+    );
+  }, []);
+
+  const handleIntroDescriptionChange = useCallback((noteId: string, nextDescription: string) => {
+    const target = notesRef.current.find((n) => n.id === noteId);
+    const rawDesc = nextDescription.length > 0 ? nextDescription : undefined;
+    if (target && (target.description ?? '') !== (rawDesc ?? '')) {
+      setRevisionsMap((prev) => ({
+        ...prev,
+        [noteId]: recordNoteRevision(
+          prev[noteId],
+          {
+            content: target.content,
+            title: target.title,
+            description: rawDesc,
+            icon: target.icon,
+            tags: target.tags,
+          },
+          {
+            coalesceKey: 'intro-description',
+            initialSnapshot: {
+              content: target.content,
+              title: target.title,
+              description: target.description,
+              icon: target.icon,
+              tags: target.tags,
+              timestamp: target.updatedAt,
+            },
+          },
+        ),
+      }));
+    }
+    setNotes((prev) => updateNoteDescriptionInList(prev, noteId, nextDescription));
   }, []);
 
   const handleDeleteNote = useCallback(
     (noteId: string) => {
+      const prevActive = activeNoteIdRef.current;
       setNotes((prev) => {
-        const result = moveNoteToTrash(prev, noteId, activeNoteId);
+        const result = moveNoteToTrash(prev, noteId, prevActive);
+        if (result.activeNoteId !== prevActive) {
+          setUnlockedNoteIds((u) => (u.size > 0 ? new Set() : u));
+        }
         setActiveNoteId(result.activeNoteId);
         return result.notes;
       });
     },
-    [activeNoteId],
+    [],
   );
 
   const handleClearAllNotes = useCallback(() => {
@@ -522,6 +774,117 @@ export default function App() {
   const handleTogglePin = useCallback((noteId: string) => {
     setNotes((prev) => toggleNotePin(prev, noteId));
   }, []);
+
+  const handleUpdateNoteIcon = useCallback((noteId: string, icon?: string) => {
+    const target = notesRef.current.find((n) => n.id === noteId);
+    const cleanIcon = icon?.trim() || undefined;
+    if (target && (target.icon ?? '') !== (cleanIcon ?? '')) {
+      setRevisionsMap((prev) => ({
+        ...prev,
+        [noteId]: recordNoteRevision(
+          prev[noteId],
+          {
+            content: target.content,
+            title: target.title,
+            description: target.description,
+            icon: cleanIcon,
+            tags: target.tags,
+          },
+          {
+            discrete: true,
+            initialSnapshot: {
+              content: target.content,
+              title: target.title,
+              description: target.description,
+              icon: target.icon,
+              tags: target.tags,
+              timestamp: target.updatedAt,
+            },
+          },
+        ),
+      }));
+    }
+    setNotes((prev) => updateNoteIcon(prev, noteId, icon));
+  }, []);
+
+  const handleUpdateNoteTags = useCallback((noteId: string, nextTags: string[]) => {
+    const target = notesRef.current.find((n) => n.id === noteId);
+    if (target) {
+      setRevisionsMap((prev) => ({
+        ...prev,
+        [noteId]: recordNoteRevision(
+          prev[noteId],
+          {
+            content: target.content,
+            title: target.title,
+            description: target.description,
+            icon: target.icon,
+            tags: nextTags.length > 0 ? nextTags : undefined,
+          },
+          {
+            discrete: true,
+            initialSnapshot: {
+              content: target.content,
+              title: target.title,
+              description: target.description,
+              icon: target.icon,
+              tags: target.tags,
+              timestamp: target.updatedAt,
+            },
+          },
+        ),
+      }));
+    }
+    setNotes((prev) => updateNoteTags(prev, noteId, nextTags));
+  }, []);
+
+  const handleRestoreRevision = useCallback(
+    (revisionId: string) => {
+      if (!activeNote) return;
+      const res = restoreNoteRevision(
+        revisionsMapRef.current[activeNote.id],
+        {
+          content: activeNote.content,
+          title: activeNote.title,
+          description: activeNote.description,
+          icon: activeNote.icon,
+          tags: activeNote.tags,
+        },
+        revisionId,
+      );
+      if (!res.restored) return;
+      const restored = res.restored;
+      setRevisionsMap((prev) => ({
+        ...prev,
+        [activeNote.id]: res.nextRevisions,
+      }));
+      setHistoryMap((prev) => ({
+        ...prev,
+        [activeNote.id]: pushNoteHistory(
+          prev[activeNote.id],
+          activeNote.content,
+          restored.content,
+          { discrete: true },
+        ),
+      }));
+      setNotes((prev) =>
+        prev.map((n) =>
+          n.id === activeNote.id
+            ? {
+                ...n,
+                content: restored.content,
+                title: restored.title,
+                description: restored.description,
+                icon: restored.icon,
+                tags: restored.tags ? [...restored.tags] : undefined,
+                updatedAt: Date.now(),
+              }
+            : n,
+        ),
+      );
+    },
+    [activeNote],
+  );
 
   const handleChangeFont = useCallback((font: FontId) => {
     setPreferences((prev) => ({ ...prev, font }));
@@ -623,6 +986,18 @@ export default function App() {
     setPreferences((prev) => ({ ...prev, scrollbarStyle }));
   }, []);
 
+  const handleChangePageDesign = useCallback((pageDesign: PageDesignPattern) => {
+    setPreferences((prev) => ({ ...prev, pageDesign }));
+  }, []);
+
+  const handleChangePageDesignSize = useCallback((pageDesignSize: PageDesignSize) => {
+    setPreferences((prev) => ({ ...prev, pageDesignSize }));
+  }, []);
+
+  const handleChangeTimeFormat = useCallback((timeFormat: TimeFormat) => {
+    setPreferences((prev) => ({ ...prev, timeFormat }));
+  }, []);
+
   const handleToggleShowBrandWord = useCallback(() => {
     setPreferences((prev) => ({ ...prev, showBrandWord: !prev.showBrandWord }));
   }, []);
@@ -633,6 +1008,23 @@ export default function App() {
 
   const handleToggleShowLockButton = useCallback(() => {
     setPreferences((prev) => ({ ...prev, showLockButton: !prev.showLockButton }));
+  }, []);
+
+  const handleToggleShowHistoryButton = useCallback(() => {
+    setPreferences((prev) => ({ ...prev, showHistoryButton: !prev.showHistoryButton }));
+  }, []);
+
+  const handleToggleShowReaderButton = useCallback(() => {
+    setPreferences((prev) => ({ ...prev, showReaderButton: !prev.showReaderButton }));
+  }, []);
+
+  const handleToggleShowNoteIntro = useCallback(() => {
+    setPreferences((prev) => ({ ...prev, showNoteIntro: !prev.showNoteIntro }));
+  }, []);
+
+  const handleToggleReaderMode = useCallback(() => {
+    setHistoryPopoverAnchor(null);
+    setPreferences((prev) => ({ ...prev, readerMode: !prev.readerMode }));
   }, []);
 
   const handleToggleAutocorrect = useCallback(() => {
@@ -656,8 +1048,72 @@ export default function App() {
     }));
   }, []);
 
+  const handleToggleLatexEnabled = useCallback(() => {
+    setPreferences((prev) => ({
+      ...prev,
+      latexEnabled: !prev.latexEnabled,
+    }));
+  }, []);
+
+  const handleToggleHarperGrammar = useCallback(() => {
+    setPreferences((prev) => ({
+      ...prev,
+      harperGrammarEnabled: !prev.harperGrammarEnabled,
+    }));
+  }, []);
+
+  const handleChangeHarperDialect = useCallback((harperDialect: HarperDialectId) => {
+    setPreferences((prev) => ({ ...prev, harperDialect }));
+  }, []);
+
+  const handleSetHarperRuleEnabled = useCallback((ruleKey: string, enabled: boolean) => {
+    setPreferences((prev) => ({
+      ...prev,
+      harperLintConfig: {
+        ...prev.harperLintConfig,
+        [ruleKey]: enabled,
+      },
+    }));
+  }, []);
+
+  const handleResetHarperRules = useCallback(() => {
+    setPreferences((prev) => ({
+      ...prev,
+      harperLintConfig: {},
+    }));
+  }, []);
+
   const handleChangePixelCanvasSize = useCallback((pixelCanvasSize: PixelCanvasSize) => {
     setPreferences((prev) => ({ ...prev, pixelCanvasSize }));
+  }, []);
+
+  const allNoteTags = useMemo(
+    () => collectAllTagsWithCounts(notes, unlockedNoteIds).map((t) => t.tag),
+    [notes, unlockedNoteIds],
+  );
+
+  const editorExternalTags = useMemo(() => {
+    const activeId = activeNote?.id;
+    const otherTags = collectAllTagsWithCounts(
+      notes.filter((n) => n.id !== activeId),
+      unlockedNoteIds,
+    ).map((t) => t.tag);
+    const seen = new Map<string, string>();
+    for (const t of activeNote?.tags ?? []) {
+      const k = t.trim().toLowerCase();
+      if (k && !seen.has(k)) seen.set(k, t.trim());
+    }
+    for (const t of otherTags) {
+      const k = t.trim().toLowerCase();
+      if (k && !seen.has(k)) seen.set(k, t.trim());
+    }
+    return Array.from(seen.values());
+  }, [activeNote?.id, activeNote?.tags, notes, unlockedNoteIds]);
+
+  const handleSearchTag = useCallback((tag: string) => {
+    const clean = tag.trim();
+    setSpotlightInitialQuery(clean ? `#${clean}` : '#');
+    setSpotlightOpen(true);
   }, []);
 
   const handleLockNote = useCallback(async (noteId: string, password: string) => {
@@ -752,17 +1208,34 @@ export default function App() {
     }));
   }, []);
 
+  const handleChangeUserName = useCallback((userName: string) => {
+    setPreferences((prev) => ({
+      ...prev,
+      userName: userName.slice(0, 64),
+    }));
+  }, []);
+
+  const handleReplayOnboarding = useCallback(() => {
+    setView('editor');
+    setOnboardingOpen(true);
+  }, []);
+
+  const handleCompleteOnboarding = useCallback(() => {
+    saveOnboardingCompleted(true);
+    setOnboardingOpen(false);
+  }, []);
+
   const handleUploadImages = useCallback(
     async (
       files: FileList | File[],
       options: { insertInNote?: boolean; caret?: number } = {},
-    ) => {
+    ): Promise<StoredImage[]> => {
       const fileArray = Array.from(files).filter(
         (file) =>
           file.type.startsWith('image/') ||
           /\.(png|jpe?g|gif|webp|svg|avif|bmp)$/i.test(file.name),
       );
-      if (fileArray.length === 0) return;
+      if (fileArray.length === 0) return [];
 
       const uploaded: StoredImage[] = [];
       for (const file of fileArray) {
@@ -774,7 +1247,7 @@ export default function App() {
           // Skip unreadable image file gracefully
         }
       }
-      if (uploaded.length === 0) return;
+      if (uploaded.length === 0) return [];
 
       setImages((prev) => [...uploaded.reverse(), ...prev]);
 
@@ -798,6 +1271,7 @@ export default function App() {
           discrete: true,
         });
       }
+      return uploaded;
     },
     [activeNote, recordHistoryAndSetContent],
   );
@@ -887,6 +1361,68 @@ export default function App() {
     void saveStoredImage(updated);
   }, []);
 
+  const handleUpdateAlbumInNotes = useCallback(
+    (prevImageIds: string[], nextItems: { imageId: string; alt: string }[]) => {
+      const prevKey = prevImageIds.join('|');
+      if (!prevKey) return;
+      const replacementText = serializeAlbumMarkdown(nextItems);
+      setNotes((prev) =>
+        prev.map((note) => {
+          const albumBlocks = extractAlbumBlocksFromContent(note.content);
+          const matches = albumBlocks.filter(
+            (ab) => ab.items.map((it) => it.imageId).join('|') === prevKey,
+          );
+          if (matches.length === 0) return note;
+          const lines = note.content.split('\n');
+          for (let idx = matches.length - 1; idx >= 0; idx--) {
+            const m = matches[idx];
+            const span = m.endLineIndex - m.startLineIndex + 1;
+            if (replacementText) {
+              lines.splice(m.startLineIndex, span, ...replacementText.split('\n'));
+            } else {
+              lines.splice(m.startLineIndex, span);
+            }
+          }
+          const nextContent = lines
+            .join('\n')
+            .replace(/^\n+/, '')
+            .replace(/\n{3,}/g, '\n\n');
+          if (nextContent === note.content) return note;
+          setHistoryMap((hPrev) => ({
+            ...hPrev,
+            [note.id]: pushNoteHistory(hPrev[note.id], note.content, nextContent, {
+              discrete: true,
+            }),
+          }));
+          return {
+            ...note,
+            content: nextContent,
+            updatedAt: Date.now(),
+          };
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleInsertAlbumToActiveNote = useCallback(
+    (albumImages: StoredImage[]) => {
+      if (activeNote && albumImages.length > 0) {
+        const block = serializeAlbumMarkdown(
+          albumImages.map((img) => ({ imageId: img.id, alt: img.name })),
+        );
+        const before = activeNote.content;
+        const prefix = before.length > 0 && !before.endsWith('\n') ? '\n' : '';
+        const nextContent = `${before}${prefix}${block}\n`;
+        recordHistoryAndSetContent(activeNote.id, before, nextContent, {
+          discrete: true,
+        });
+      }
+      setView('editor');
+    },
+    [activeNote, recordHistoryAndSetContent],
+  );
+
   const isActiveNoteLockedAndClosed = Boolean(
     activeNote && isNoteLocked(activeNote) && !unlockedNoteIds.has(activeNote.id),
   );
@@ -899,50 +1435,94 @@ export default function App() {
     [activeNote, isActiveNoteLockedAndClosed],
   );
 
-  const hasAnyInsightEnabled =
+  const hasAnyMetricInsightEnabled =
     preferences.insights.wordCount ||
     preferences.insights.characterCount ||
     preferences.insights.readingCount ||
     preferences.insights.readingTime;
 
-  const showInsights = Boolean(
+  const showMetricInsights = Boolean(
     view === 'editor' &&
+      !preferences.readerMode &&
       !isActiveNoteLockedAndClosed &&
-      hasAnyInsightEnabled &&
+      hasAnyMetricInsightEnabled &&
       (insights.wordCount > 0 || insights.characterCount > 0),
   );
 
-  const insightItems: { key: string; testId: string; label: string }[] = [];
-  if (preferences.insights.wordCount) {
-    insightItems.push({
-      key: 'words',
-      testId: 'word-count',
-      label: `${insights.wordCount} ${insights.wordCount === 1 ? 'word' : 'words'}`,
-    });
-  }
-  if (preferences.insights.characterCount) {
-    insightItems.push({
-      key: 'chars',
-      testId: 'insight-character-count',
-      label: `${insights.characterCount} ${insights.characterCount === 1 ? 'char' : 'chars'}`,
-    });
-  }
-  if (preferences.insights.readingCount) {
-    insightItems.push({
-      key: 'readingCount',
-      testId: 'insight-reading-count',
-      label: `${insights.readingCount} ${insights.readingCount === 1 ? 'sentence' : 'sentences'}`,
-    });
-  }
-  if (preferences.insights.readingTime) {
-    insightItems.push({
-      key: 'readingTime',
-      testId: 'insight-reading-time',
-      label: insights.readingTimeLabel,
-    });
+  const insightItems: AnimatedInsightMetric[] = [];
+  if (showMetricInsights) {
+    if (preferences.insights.wordCount) {
+      insightItems.push({
+        key: 'words',
+        testId: 'word-count',
+        value: insights.wordCount,
+        suffix: insights.wordCount === 1 ? 'word' : 'words',
+      });
+    }
+    if (preferences.insights.characterCount) {
+      insightItems.push({
+        key: 'chars',
+        testId: 'insight-character-count',
+        value: insights.characterCount,
+        suffix: insights.characterCount === 1 ? 'char' : 'chars',
+      });
+    }
+    if (preferences.insights.readingCount) {
+      insightItems.push({
+        key: 'readingCount',
+        testId: 'insight-reading-count',
+        value: insights.readingCount,
+        suffix: insights.readingCount === 1 ? 'sentence' : 'sentences',
+      });
+    }
+    if (preferences.insights.readingTime) {
+      insightItems.push({
+        key: 'readingTime',
+        testId: 'insight-reading-time',
+        value: insights.readingTimeLabel,
+      });
+    }
   }
 
+  const showDateInsight = Boolean(
+    view === 'editor' &&
+      !preferences.readerMode &&
+      !isActiveNoteLockedAndClosed &&
+      preferences.insights.date &&
+      activeNote,
+  );
+
+  const insightDateInfo = useMemo(
+    () =>
+      showDateInsight && activeNote
+        ? formatInsightDate(activeNote.updatedAt, {
+            showTime: preferences.insights.dateTime,
+            timeFormat: preferences.timeFormat,
+          })
+        : null,
+    [showDateInsight, activeNote, preferences.insights.dateTime, preferences.timeFormat],
+  );
+
+  const showInsights = insightItems.length > 0 || Boolean(insightDateInfo);
+
+  const pageDesignStyle = useMemo(
+    () =>
+      getPageDesignStyle(
+        preferences.pageDesign,
+        preferences.pageDesignSize,
+        activePalette,
+      ),
+    [preferences.pageDesign, preferences.pageDesignSize, activePalette],
+  );
+
   const openHeaderLockModal = () => {
+    if (isActiveNoteLockedAndClosed) {
+      const gateInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="locked-note-password-input"]',
+      );
+      gateInput?.focus();
+      return;
+    }
     setNoteLockModalOpen(true);
   };
 
@@ -970,7 +1550,7 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div
-        className={`min-h-screen w-full bg-[var(--neuron-bg)] text-[var(--neuron-text)] transition-colors duration-300 ${
+        className={`relative min-h-screen w-full bg-[var(--neuron-bg)] text-[var(--neuron-text)] transition-colors duration-300 ${
           preferences.dyslexicMode ? 'neuron-dyslexic' : ''
         }`}
         data-palette={preferences.palette}
@@ -982,28 +1562,52 @@ export default function App() {
         data-line-spacing={preferences.lineSpacing}
         data-text-width={preferences.textWidth}
         data-scrollbar={preferences.scrollbarStyle}
+        data-page-design={preferences.pageDesign}
+        data-page-design-size={preferences.pageDesignSize}
         data-dyslexic={preferences.dyslexicMode ? 'true' : 'false'}
         data-spellcheck={preferences.spellcheckEnabled ? 'true' : 'false'}
         data-autocorrect={preferences.autocorrectEnabled ? 'true' : 'false'}
         data-emoji-vendor={preferences.emojiVendor}
         data-ui-emojis={preferences.uiEmojisEnabled ? 'true' : 'false'}
+        data-reader-mode={preferences.readerMode ? 'true' : 'false'}
         data-view={view}
       >
+        <AnimatePresence>
+          {preferences.pageDesign !== 'none' && (
+            <motion.div
+              key={preferences.pageDesign}
+              aria-hidden="true"
+              data-testid="page-design-layer"
+              data-page-design={preferences.pageDesign}
+              data-page-design-size={preferences.pageDesignSize}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+              className="pointer-events-none fixed inset-0 z-0"
+              style={pageDesignStyle}
+            />
+          )}
+        </AnimatePresence>
+
         <div
-          className="mx-auto flex min-h-screen w-full flex-col px-6 pt-8 transition-[max-width] duration-200 sm:px-12 sm:pt-12"
+          className="relative z-10 mx-auto flex min-h-screen w-full min-w-0 flex-col px-6 pt-8 transition-[max-width] duration-200 sm:px-12 sm:pt-12"
           style={{
             maxWidth: activeTextWidth.maxWidthCss,
           }}
         >
           {/* Ultra-minimal Header: clickable star icon + optional neuron wordmark + insights & quick tools */}
-          <header className="mb-10 flex items-center justify-between gap-4 sm:mb-12">
+          <header className="relative z-30 mb-10 flex items-center justify-between gap-4 sm:mb-12">
             <button
               type="button"
               onClick={handleToggleMenu}
               aria-expanded={view !== 'editor'}
               aria-label={view === 'editor' ? 'Open neuron menu' : 'Close neuron menu'}
+              title={view === 'editor' ? 'Open menu (Ctrl/⌘+M or Esc)' : 'Close menu (Ctrl/⌘+M or Esc)'}
               data-testid="star-menu-trigger"
-              className="group inline-flex cursor-pointer items-center gap-4 text-left text-[var(--neuron-text)] transition-all duration-150 hover:opacity-85 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--neuron-accent)]"
+              className={`group inline-flex cursor-pointer items-center gap-4 text-left text-[var(--neuron-text)] transition-all duration-150 hover:opacity-85 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--neuron-accent)] ${
+                preferences.readerMode && view === 'editor' ? 'opacity-45 hover:opacity-100' : ''
+              }`}
             >
               <NeuronStar isOpen={view !== 'editor'} size={activeUiSize.starSize} />
               {preferences.showBrandWord && (
@@ -1016,263 +1620,485 @@ export default function App() {
               )}
             </button>
 
-            <div className="flex items-center justify-end gap-3">
-              <AnimatePresence>
+            <div className="relative flex items-center justify-end gap-3">
+              <AnimatePresence initial={false}>
                 {showInsights && (
-                  <motion.div
+                  <InsightsBar
                     key="document-insights"
-                    initial={{ opacity: 0, y: -3 }}
-                    animate={{ opacity: 0.72, y: 0 }}
-                    exit={{ opacity: 0, y: -3 }}
-                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                    className="flex flex-wrap items-center justify-end gap-1.5 text-xs tabular-nums transition-opacity duration-200 hover:opacity-100"
-                    style={{ color: 'var(--neuron-muted)' }}
-                    data-testid="document-insights"
-                  >
-                    {insightItems.map((item, idx) => (
-                      <span key={item.key} className="inline-flex items-center gap-1.5">
-                        {idx > 0 && <span aria-hidden="true">·</span>}
-                        <span data-testid={item.testId}>{item.label}</span>
-                      </span>
-                    ))}
-                  </motion.div>
+                    metrics={insightItems}
+                    dateInfo={insightDateInfo}
+                  />
                 )}
               </AnimatePresence>
 
-              <div className="flex items-center gap-1">
-                {preferences.showLockButton && view === 'editor' && activeNote && (
-                  <button
-                    type="button"
-                    onClick={openHeaderLockModal}
-                    title={
-                      isNoteLocked(activeNote)
-                        ? isActiveNoteLockedAndClosed
-                          ? 'Unlock note'
-                          : 'Note lock settings'
-                        : 'Lock note with password'
-                    }
-                    aria-label="Note password lock"
-                    data-testid="header-lock-btn"
-                    className="inline-flex cursor-pointer items-center justify-center rounded-sm p-1.5 opacity-60 transition-opacity hover:opacity-100"
-                    style={{
-                      color: isNoteLocked(activeNote)
-                        ? 'var(--neuron-accent)'
-                        : 'var(--neuron-muted)',
-                    }}
-                  >
-                    {isActiveNoteLockedAndClosed ? (
-                      <Lock size={14} strokeWidth={1.8} />
-                    ) : isNoteLocked(activeNote) ? (
-                      <LockOpen size={14} strokeWidth={1.8} />
-                    ) : (
-                      <Lock size={14} strokeWidth={1.6} />
+              <motion.div layout className="relative flex items-center gap-1">
+                <AnimatePresence initial={false}>
+                  {((preferences.showReaderButton && !(preferences.readerMode && view === 'editor')) ||
+                    (preferences.readerMode && view === 'editor')) &&
+                    view === 'editor' &&
+                    activeNote &&
+                    !isActiveNoteLockedAndClosed && (
+                      <motion.button
+                        key="header-reader-btn"
+                        layout
+                        initial={{ opacity: 0, scale: 0.85 }}
+                        animate={{
+                          opacity: preferences.readerMode ? 1 : 0.6,
+                          scale: 1,
+                        }}
+                        exit={{ opacity: 0, scale: 0.85 }}
+                        whileHover={{ opacity: 1, scale: 1.05 }}
+                        transition={{ type: 'spring', stiffness: 450, damping: 35, mass: 0.4 }}
+                        type="button"
+                        onClick={handleToggleReaderMode}
+                        title={
+                          preferences.readerMode
+                            ? 'Exit reader mode (click to edit)'
+                            : 'Reader mode (read-only view)'
+                        }
+                        aria-label={preferences.readerMode ? 'Exit reader mode' : 'Enter reader mode'}
+                        aria-pressed={preferences.readerMode}
+                        data-testid="header-reader-btn"
+                        className="inline-flex cursor-pointer items-center justify-center rounded-sm p-1.5"
+                        style={{
+                          color: preferences.readerMode ? 'var(--neuron-accent)' : 'var(--neuron-muted)',
+                        }}
+                      >
+                        <BookOpen size={14} strokeWidth={preferences.readerMode ? 2 : 1.7} aria-hidden="true" />
+                      </motion.button>
                     )}
-                  </button>
-                )}
 
-                {preferences.showSearchButton && (
-                  <button
-                    type="button"
-                    onClick={() => setSpotlightOpen(true)}
-                    title="Universal search (⌘K)"
-                    aria-label="Universal search"
-                    data-testid="header-search-btn"
-                    className="inline-flex cursor-pointer items-center justify-center rounded-sm p-1.5 opacity-60 transition-opacity hover:opacity-100"
-                    style={{ color: 'var(--neuron-muted)' }}
-                  >
-                    <Search size={14} strokeWidth={1.7} />
-                  </button>
-                )}
-              </div>
+                  {preferences.showHistoryButton &&
+                    !(preferences.readerMode && view === 'editor') &&
+                    view === 'editor' &&
+                    activeNote &&
+                    !isActiveNoteLockedAndClosed && (
+                      <motion.button
+                        key="header-history-btn"
+                        layout
+                        initial={{ opacity: 0, scale: 0.85 }}
+                        animate={{
+                          opacity: historyPopoverAnchor ? 1 : 0.6,
+                          scale: 1,
+                        }}
+                        exit={{ opacity: 0, scale: 0.85 }}
+                        whileHover={{ opacity: 1, scale: 1.05 }}
+                        transition={{ type: 'spring', stiffness: 450, damping: 35, mass: 0.4 }}
+                        type="button"
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setHistoryPopoverAnchor((prev) => (prev ? null : rect));
+                        }}
+                        title="Edit history & last edited"
+                        aria-label="Edit history"
+                        aria-expanded={Boolean(historyPopoverAnchor)}
+                        data-testid="header-history-btn"
+                        className="inline-flex cursor-pointer items-center justify-center rounded-sm p-1.5"
+                        style={{
+                          color: historyPopoverAnchor
+                            ? 'var(--neuron-accent)'
+                            : 'var(--neuron-muted)',
+                        }}
+                      >
+                        <History size={14} strokeWidth={1.7} aria-hidden="true" />
+                      </motion.button>
+                    )}
+
+                  {preferences.showLockButton &&
+                    !(preferences.readerMode && view === 'editor') &&
+                    view === 'editor' &&
+                    activeNote && (
+                      <motion.button
+                        key="header-lock-btn"
+                        layout
+                        initial={{ opacity: 0, scale: 0.85 }}
+                        animate={{ opacity: 0.6, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.85 }}
+                        whileHover={{ opacity: 1, scale: 1.05 }}
+                        transition={{ type: 'spring', stiffness: 450, damping: 35, mass: 0.4 }}
+                        type="button"
+                        onClick={openHeaderLockModal}
+                        title={
+                          isNoteLocked(activeNote)
+                            ? isActiveNoteLockedAndClosed
+                              ? 'Unlock note'
+                              : 'Note lock settings'
+                            : 'Lock note with password'
+                        }
+                        aria-label="Note password lock"
+                        data-testid="header-lock-btn"
+                        className="inline-flex cursor-pointer items-center justify-center rounded-sm p-1.5"
+                        style={{
+                          color: isNoteLocked(activeNote)
+                            ? 'var(--neuron-accent)'
+                            : 'var(--neuron-muted)',
+                        }}
+                      >
+                        {isActiveNoteLockedAndClosed ? (
+                          <Lock size={14} strokeWidth={1.8} />
+                        ) : isNoteLocked(activeNote) ? (
+                          <LockOpen size={14} strokeWidth={1.8} />
+                        ) : (
+                          <Lock size={14} strokeWidth={1.6} />
+                        )}
+                      </motion.button>
+                    )}
+
+                  {preferences.showSearchButton &&
+                    !(preferences.readerMode && view === 'editor') && (
+                      <motion.button
+                        key="header-search-btn"
+                        layout
+                        initial={{ opacity: 0, scale: 0.85 }}
+                        animate={{ opacity: 0.6, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.85 }}
+                        whileHover={{ opacity: 1, scale: 1.05 }}
+                        transition={{ type: 'spring', stiffness: 450, damping: 35, mass: 0.4 }}
+                        type="button"
+                        onClick={() => {
+                          setSpotlightInitialQuery('');
+                          setSpotlightOpen(true);
+                        }}
+                        title="Universal search (⌘K)"
+                        aria-label="Universal search"
+                        data-testid="header-search-btn"
+                        className="inline-flex cursor-pointer items-center justify-center rounded-sm p-1.5"
+                        style={{ color: 'var(--neuron-muted)' }}
+                      >
+                        <Search size={14} strokeWidth={1.7} />
+                      </motion.button>
+                    )}
+                </AnimatePresence>
+              </motion.div>
             </div>
           </header>
 
           {/* Main Workspace Canvas */}
-          <main className="flex flex-1 flex-col">
-            <AnimatePresence mode="wait">
-              {view === 'editor' && activeNote && isActiveNoteLockedAndClosed && (
-                <motion.div
-                  key={`locked-${activeNote.id}`}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                  data-testid="locked-note-gate"
-                  className="flex flex-1 flex-col items-center justify-center pb-24"
-                >
-                  <form
-                    onSubmit={handleEditorUnlockSubmit}
-                    className="w-full max-w-sm rounded-sm border p-6"
-                    style={{
-                      backgroundColor: 'var(--neuron-surface)',
-                      borderColor: 'var(--neuron-border)',
-                    }}
+          <main className="relative flex w-full min-w-0 flex-1 flex-col">
+            {(view === 'editor' || view === 'menu' || view === 'library') && activeNote && (
+              <div
+                aria-hidden={view !== 'editor'}
+                className={
+                  view !== 'editor'
+                    ? 'pointer-events-none fixed inset-x-0 top-0 z-0 mx-auto flex min-h-screen w-full flex-col overflow-hidden px-6 pt-[6.5rem] select-none sm:px-12 sm:pt-[8rem]'
+                    : 'flex w-full min-w-0 flex-1 flex-col'
+                }
+                style={
+                  view !== 'editor' ? { maxWidth: activeTextWidth.maxWidthCss } : undefined
+                }
+              >
+                {isActiveNoteLockedAndClosed ? (
+                  <motion.div
+                    key={`locked-${activeNote.id}`}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                    data-testid="locked-note-gate"
+                    className="flex flex-1 flex-col items-center justify-center pb-24"
                   >
-                    <div className="mb-3 flex items-center gap-2">
-                      <Lock size={15} style={{ color: 'var(--neuron-accent)' }} />
-                      <span className="truncate text-sm font-medium lowercase">
-                        {getNoteTitle(activeNote.content, activeNote.title)}
-                      </span>
-                    </div>
-                    <p
-                      className="mb-4 text-xs leading-relaxed"
-                      style={{ color: 'var(--neuron-muted)' }}
+                    <form
+                      onSubmit={handleEditorUnlockSubmit}
+                      className="w-full max-w-sm rounded-xl border p-6"
+                      style={{
+                        backgroundColor: 'var(--neuron-block-header-bg)',
+                        borderColor: 'var(--neuron-block-outer-border)',
+                        boxShadow: 'var(--neuron-block-shadow)',
+                      }}
                     >
-                      this note is password protected. enter your password to view and edit it for this session.
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="password"
-                        value={editorUnlockPass}
-                        onChange={(e) => {
-                          setEditorUnlockPass(e.target.value);
-                          setEditorUnlockError(null);
-                        }}
-                        placeholder="password"
-                        autoFocus
-                        data-testid="locked-note-password-input"
-                        className="min-w-0 flex-1 border-b bg-transparent px-1 py-1.5 text-sm outline-none"
-                        style={{
-                          borderColor: 'var(--neuron-border)',
-                          color: 'var(--neuron-text)',
-                        }}
-                      />
-                      <button
-                        type="submit"
-                        disabled={editorUnlockBusy}
-                        data-testid="locked-note-unlock-btn"
-                        className="cursor-pointer rounded-sm border px-3 py-1.5 text-xs lowercase transition-colors disabled:opacity-50"
-                        style={{
-                          borderColor: 'var(--neuron-accent)',
-                          color: 'var(--neuron-accent)',
-                        }}
-                      >
-                        unlock
-                      </button>
-                    </div>
-                    {editorUnlockError && (
+                      <div className="mb-2 flex items-center gap-2">
+                        <Lock size={15} style={{ color: 'var(--neuron-accent)' }} aria-hidden="true" />
+                        <span className="truncate text-sm font-semibold lowercase">
+                          {getNoteTitle(activeNote.content, activeNote.title)}
+                        </span>
+                      </div>
                       <p
-                        className="mt-2.5 text-xs"
-                        style={{ color: 'var(--neuron-accent)' }}
-                        data-testid="locked-note-error"
+                        className="mb-4 text-xs leading-relaxed"
+                        style={{ color: 'var(--neuron-muted)' }}
                       >
-                        {editorUnlockError}
+                        this note is locked. enter its password to unlock and edit until you open or create another note.
                       </p>
-                    )}
-                    <div
-                      className="mt-5 flex items-center justify-between border-t pt-3 text-xs"
-                      style={{ borderColor: 'var(--neuron-border)', color: 'var(--neuron-muted)' }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLibraryTab('notes');
-                          setView('library');
-                        }}
-                        className="cursor-pointer lowercase transition-colors hover:text-[var(--neuron-text)]"
+                      <div className="flex items-center gap-2">
+                        <div
+                          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 transition-colors focus-within:border-[var(--neuron-accent)]"
+                          style={{
+                            backgroundColor: 'var(--neuron-block-bg)',
+                            borderColor: 'var(--neuron-block-divider)',
+                          }}
+                        >
+                          <input
+                            type={showEditorUnlockPass ? 'text' : 'password'}
+                            value={editorUnlockPass}
+                            onChange={(e) => {
+                              setEditorUnlockPass(e.target.value);
+                              setEditorUnlockError(null);
+                            }}
+                            placeholder="password"
+                            autoFocus
+                            spellCheck={false}
+                            aria-label="Note password"
+                            data-testid="locked-note-password-input"
+                            className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+                            style={{
+                              color: 'var(--neuron-text)',
+                              caretColor: 'var(--neuron-accent)',
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowEditorUnlockPass((s) => !s)}
+                            aria-label={showEditorUnlockPass ? 'Hide password' : 'Show password'}
+                            className="cursor-pointer rounded p-0.5 opacity-60 transition-opacity hover:opacity-100"
+                            style={{ color: 'var(--neuron-muted)' }}
+                          >
+                            {showEditorUnlockPass ? (
+                              <EyeOff size={13} aria-hidden="true" />
+                            ) : (
+                              <Eye size={13} aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={editorUnlockBusy}
+                          data-testid="locked-note-unlock-btn"
+                          className="cursor-pointer rounded-lg border px-3.5 py-2 text-xs font-medium lowercase transition-opacity hover:opacity-85 disabled:opacity-50"
+                          style={{
+                            borderColor: 'var(--neuron-accent)',
+                            color: 'var(--neuron-accent)',
+                            backgroundColor: 'color-mix(in srgb, var(--neuron-accent) 10%, transparent)',
+                          }}
+                        >
+                          unlock
+                        </button>
+                      </div>
+                      {editorUnlockError && (
+                        <p
+                          className="mt-2.5 text-xs"
+                          style={{ color: 'var(--neuron-accent)' }}
+                          data-testid="locked-note-error"
+                        >
+                          {editorUnlockError}
+                        </p>
+                      )}
+                      <div
+                        className="mt-5 flex items-center justify-between border-t pt-3 text-xs"
+                        style={{ borderColor: 'var(--neuron-block-divider)', color: 'var(--neuron-muted)' }}
                       >
-                        all notes
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleNewNote}
-                        className="cursor-pointer lowercase transition-colors hover:text-[var(--neuron-accent)]"
-                      >
-                        new note
-                      </button>
-                    </div>
-                  </form>
-                </motion.div>
-              )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLibraryTab('notes');
+                            setView('library');
+                          }}
+                          className="cursor-pointer lowercase transition-colors hover:text-[var(--neuron-text)]"
+                        >
+                          all notes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleNewNote}
+                          className="cursor-pointer lowercase transition-colors hover:text-[var(--neuron-accent)]"
+                        >
+                          new note
+                        </button>
+                      </div>
+                    </form>
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key={`editor-${activeNote.id}`}
+                    layout
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.5 }}
+                    className="flex w-full min-w-0 flex-1 flex-col"
+                  >
+                    <AnimatePresence initial={false}>
+                      {preferences.showNoteIntro && (
+                        <NoteIntroHeader
+                          note={activeNote}
+                          palette={activePalette}
+                          availableFonts={allAvailableFonts}
+                          emojiVendor={activeEmojiVendor}
+                          existingTags={allNoteTags}
+                          spellcheckEnabled={preferences.spellcheckEnabled}
+                          harperDialect={preferences.harperDialect}
+                          harperLintConfig={preferences.harperLintConfig}
+                          customDictionary={customDictionary}
+                          latexEnabled={preferences.latexEnabled}
+                          readOnly={preferences.readerMode}
+                          onAddCustomWord={handleAddCustomWord}
+                          onDisableHarperRule={(ruleKey) => handleSetHarperRuleEnabled(ruleKey, false)}
+                          onUpdateTitle={(nextTitle) =>
+                            handleIntroTitleChange(activeNote.id, nextTitle)
+                          }
+                          onUpdateDescription={(nextDesc) =>
+                            handleIntroDescriptionChange(activeNote.id, nextDesc)
+                          }
+                          onUpdateIcon={(icon) => handleUpdateNoteIcon(activeNote.id, icon)}
+                          onUpdateTags={(nextTags) =>
+                            handleUpdateNoteTags(activeNote.id, nextTags)
+                          }
+                          onSearchTag={handleSearchTag}
+                          onFocusBody={() => {
+                            const firstLine = document.querySelector<HTMLElement>(
+                              '[data-line-editor]',
+                            );
+                            firstLine?.focus();
+                          }}
+                        />
+                      )}
+                    </AnimatePresence>
 
-              {view === 'editor' && activeNote && !isActiveNoteLockedAndClosed && (
-                <EditorCanvas
-                  key={`editor-${activeNote.id}`}
-                  noteId={activeNote.id}
-                  content={activeNote.content}
-                  sound={preferences.sound}
-                  soundVolume={preferences.soundVolume}
-                  uiSize={preferences.uiSize}
-                  textSize={preferences.textSize}
-                  lineSpacing={preferences.lineSpacing}
-                  textWidth={preferences.textWidth}
-                  spellcheckEnabled={preferences.spellcheckEnabled}
-                  autocorrectEnabled={preferences.autocorrectEnabled}
-                  boxShortcutEnabled={preferences.boxShortcutEnabled}
-                  pixelShortcutEnabled={preferences.pixelShortcutEnabled}
-                  pixelCanvasSize={preferences.pixelCanvasSize}
-                  dyslexicMode={preferences.dyslexicMode}
-                  emojiVendor={activeEmojiVendor}
-                  palette={activePalette}
-                  customDictionary={customDictionary}
-                  images={images}
-                  focusLineRequest={focusLineRequest}
-                  onUploadImages={(files, caret) =>
-                    handleUploadImages(files, { insertInNote: true, caret })
+                    <EditorCanvas
+                      noteId={activeNote.id}
+                      content={activeNote.content}
+                      sound={preferences.sound}
+                      soundVolume={preferences.soundVolume}
+                      uiSize={preferences.uiSize}
+                      textSize={preferences.textSize}
+                      font={preferences.font}
+                      availableFonts={allAvailableFonts}
+                      lineSpacing={preferences.lineSpacing}
+                      textWidth={preferences.textWidth}
+                      isEditorActive={view === 'editor'}
+                      readOnly={preferences.readerMode}
+                      spellcheckEnabled={preferences.spellcheckEnabled}
+                      autocorrectEnabled={preferences.autocorrectEnabled}
+                      harperGrammarEnabled={preferences.harperGrammarEnabled}
+                      harperDialect={preferences.harperDialect}
+                      harperLintConfig={preferences.harperLintConfig}
+                      boxShortcutEnabled={preferences.boxShortcutEnabled}
+                      pixelShortcutEnabled={preferences.pixelShortcutEnabled}
+                      latexEnabled={preferences.latexEnabled}
+                      pixelCanvasSize={preferences.pixelCanvasSize}
+                      dyslexicMode={preferences.dyslexicMode}
+                      emojiVendor={activeEmojiVendor}
+                      palette={activePalette}
+                      customDictionary={customDictionary}
+                      existingTags={editorExternalTags}
+                      images={images}
+                      focusLineRequest={focusLineRequest}
+                      onSearchTag={handleSearchTag}
+                      onDisableHarperRule={(ruleKey) => handleSetHarperRuleEnabled(ruleKey, false)}
+                      onUploadImages={async (files, caret) => {
+                        await handleUploadImages(files, { insertInNote: true, caret });
+                      }}
+                      onUploadImageFiles={(files) =>
+                        handleUploadImages(files, { insertInNote: false })
+                      }
+                      onRenameImage={handleRenameImage}
+                      onUpdateImage={handleUpdateImage}
+                      onRemoveImageFromNote={handleRemoveImageFromActiveNote}
+                      onAddCustomWord={handleAddCustomWord}
+                      onChange={handleNoteChange}
+                      onUndo={handleUndo}
+                      onRedo={handleRedo}
+                    />
+                  </motion.div>
+                )}
+              </div>
+            )}
+
+            <AnimatePresence>
+              {(view === 'menu' || view === 'library') && (
+                <motion.div
+                  key="workspace-overlay-backdrop"
+                  data-testid={
+                    view === 'library' ? 'brain-backdrop-blur' : 'menu-backdrop-blur'
                   }
-                  onRenameImage={handleRenameImage}
-                  onUpdateImage={handleUpdateImage}
-                  onRemoveImageFromNote={handleRemoveImageFromActiveNote}
-                  onAddCustomWord={handleAddCustomWord}
-                  onChange={handleNoteChange}
-                  onUndo={handleUndo}
-                  onRedo={handleRedo}
-                />
-              )}
-
-              {view === 'menu' && (
-                <MenuView
-                  key="menu"
-                  notes={notes}
-                  activeNoteId={activeNote?.id ?? ''}
-                  preferences={preferences}
-                  customPalettes={customPalettes}
-                  customFonts={customFonts}
-                  customSounds={customSounds}
-                  activeEmojiVendor={activeEmojiVendor}
-                  onNewNote={handleNewNote}
-                  onSelectNote={handleSelectNote}
-                  onOpenLibrary={() => {
-                    setLibraryTab('notes');
-                    setView('library');
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  onClick={() => setView('editor')}
+                  className="fixed inset-0 z-20 backdrop-blur-md"
+                  style={{
+                    backgroundColor:
+                      'color-mix(in srgb, var(--neuron-bg) 68%, rgba(0, 0, 0, 0.32))',
                   }}
-                  onOpenSearch={() => setSpotlightOpen(true)}
-                  onImportNote={handleImportNote}
-                  onExportCurrent={() => activeNote && handleExportNote(activeNote)}
-                  onChangeFont={handleChangeFont}
-                  onAddCustomFont={handleAddCustomFont}
-                  onRemoveCustomFont={handleRemoveCustomFont}
-                  onChangeSound={handleChangeSound}
-                  onAddCustomSound={handleAddCustomSound}
-                  onRemoveCustomSound={handleRemoveCustomSound}
-                  onChangeSoundVolume={handleChangeSoundVolume}
-                  onChangePalette={handleChangePalette}
-                  onAddCustomPalette={handleAddCustomPalette}
-                  onRemoveCustomPalette={handleRemoveCustomPalette}
-                  onChangeUiSize={handleChangeUiSize}
-                  onChangeTextSize={handleChangeTextSize}
-                  onChangeLineSpacing={handleChangeLineSpacing}
-                  onChangeTextWidth={handleChangeTextWidth}
-                  onChangeScrollbarStyle={handleChangeScrollbarStyle}
-                  onToggleShowBrandWord={handleToggleShowBrandWord}
-                  onToggleShowSearchButton={handleToggleShowSearchButton}
-                  onToggleShowLockButton={handleToggleShowLockButton}
-                  customDictionary={customDictionary}
-                  onToggleDyslexicMode={handleToggleDyslexicMode}
-                  onToggleSpellcheck={handleToggleSpellcheck}
-                  onToggleAutocorrect={handleToggleAutocorrect}
-                  onToggleBoxShortcut={handleToggleBoxShortcut}
-                  onTogglePixelShortcut={handleTogglePixelShortcut}
-                  onChangePixelCanvasSize={handleChangePixelCanvasSize}
-                  onToggleInsight={handleToggleInsight}
-                  onToggleUiEmojis={handleToggleUiEmojis}
-                  onAddCustomWord={handleAddCustomWord}
-                  onRemoveCustomWord={handleRemoveCustomWord}
-                  onChangeEmojiVendor={handleChangeEmojiVendor}
-                  onCloseMenu={() => setView('editor')}
                 />
               )}
+            </AnimatePresence>
 
+            <AnimatePresence>
+              {view === 'menu' && (
+                <div key="menu-layer" className="relative z-30 flex flex-1 flex-col">
+                  <MenuView
+                    key="menu"
+                      notes={notes}
+                      activeNoteId={activeNote?.id ?? ''}
+                      preferences={preferences}
+                      customPalettes={customPalettes}
+                      customFonts={customFonts}
+                      customSounds={customSounds}
+                      activeEmojiVendor={activeEmojiVendor}
+                      onNewNote={handleNewNote}
+                      onSelectNote={handleSelectNote}
+                      onRenameNote={handleRenameNote}
+                      onTogglePin={handleTogglePin}
+                      onDeleteNote={handleDeleteNote}
+                      onUpdateNoteIcon={handleUpdateNoteIcon}
+                      unlockedNoteIds={unlockedNoteIds}
+                      onOpenLibrary={() => {
+                        setLibraryTab('notes');
+                        setView('library');
+                      }}
+                      onImportNote={handleImportNote}
+                      onExportCurrent={() => activeNote && handleExportNote(activeNote)}
+                      onChangeFont={handleChangeFont}
+                      onAddCustomFont={handleAddCustomFont}
+                      onRemoveCustomFont={handleRemoveCustomFont}
+                      onChangeSound={handleChangeSound}
+                      onAddCustomSound={handleAddCustomSound}
+                      onRemoveCustomSound={handleRemoveCustomSound}
+                      onChangeSoundVolume={handleChangeSoundVolume}
+                      onChangePalette={handleChangePalette}
+                      onAddCustomPalette={handleAddCustomPalette}
+                      onRemoveCustomPalette={handleRemoveCustomPalette}
+                      onChangeUiSize={handleChangeUiSize}
+                      onChangeTextSize={handleChangeTextSize}
+                      onChangeLineSpacing={handleChangeLineSpacing}
+                      onChangeTextWidth={handleChangeTextWidth}
+                      onChangeScrollbarStyle={handleChangeScrollbarStyle}
+                      onChangePageDesign={handleChangePageDesign}
+                      onChangePageDesignSize={handleChangePageDesignSize}
+                      onChangeTimeFormat={handleChangeTimeFormat}
+                      onToggleShowBrandWord={handleToggleShowBrandWord}
+                      onToggleShowSearchButton={handleToggleShowSearchButton}
+                      onToggleShowLockButton={handleToggleShowLockButton}
+                      onToggleShowHistoryButton={handleToggleShowHistoryButton}
+                      onToggleShowReaderButton={handleToggleShowReaderButton}
+                      onToggleShowNoteIntro={handleToggleShowNoteIntro}
+                      onToggleReaderMode={handleToggleReaderMode}
+                      customDictionary={customDictionary}
+                      onToggleDyslexicMode={handleToggleDyslexicMode}
+                      onToggleSpellcheck={handleToggleSpellcheck}
+                      onToggleAutocorrect={handleToggleAutocorrect}
+                      onToggleHarperGrammar={handleToggleHarperGrammar}
+                      onChangeHarperDialect={handleChangeHarperDialect}
+                      onSetHarperRuleEnabled={handleSetHarperRuleEnabled}
+                      onResetHarperRules={handleResetHarperRules}
+                      onToggleBoxShortcut={handleToggleBoxShortcut}
+                      onTogglePixelShortcut={handleTogglePixelShortcut}
+                      onToggleLatexEnabled={handleToggleLatexEnabled}
+                      onChangePixelCanvasSize={handleChangePixelCanvasSize}
+                      onToggleInsight={handleToggleInsight}
+                      onToggleUiEmojis={handleToggleUiEmojis}
+                      onReplayOnboarding={handleReplayOnboarding}
+                      onAddCustomWord={handleAddCustomWord}
+                      onRemoveCustomWord={handleRemoveCustomWord}
+                      onChangeEmojiVendor={handleChangeEmojiVendor}
+                      shortcutsSignal={shortcutsSignal}
+                    onCloseMenu={() => setView('editor')}
+                  />
+                </div>
+              )}
+            </AnimatePresence>
+
+            <AnimatePresence mode="wait">
               {view === 'library' && (
                 <LibraryView
                   key="library"
@@ -1289,6 +2115,7 @@ export default function App() {
                   onNewNote={handleNewNote}
                   onRenameNote={handleRenameNote}
                   onTogglePin={handleTogglePin}
+                  onUpdateNoteIcon={handleUpdateNoteIcon}
                   onDeleteNote={handleDeleteNote}
                   onClearAllNotes={handleClearAllNotes}
                   onRestoreNote={handleRestoreNote}
@@ -1296,7 +2123,13 @@ export default function App() {
                   onEmptyTrash={handleEmptyTrash}
                   onExportNote={handleExportNote}
                   onInsertImageToActiveNote={handleInsertImageToActiveNote}
+                  onInsertAlbumToActiveNote={handleInsertAlbumToActiveNote}
+                  onUploadImageFiles={(files) =>
+                    handleUploadImages(files, { insertInNote: false })
+                  }
+                  onRenameImage={handleRenameImage}
                   onUpdateImage={handleUpdateImage}
+                  onUpdateAlbumInNotes={handleUpdateAlbumInNotes}
                   onDeleteImage={handleDeleteImage}
                   onLockNote={handleLockNote}
                   onUnlockNote={handleUnlockNote}
@@ -1312,12 +2145,16 @@ export default function App() {
         {/* Universal Spotlight Search Modal */}
         <SpotlightSearchModal
           isOpen={spotlightOpen}
+          initialQuery={spotlightInitialQuery}
           notes={notes}
           activeNoteId={activeNote?.id ?? ''}
           unlockedNoteIds={unlockedNoteIds}
           emojiVendor={activeEmojiVendor}
           onSelectNote={handleSelectNote}
-          onClose={() => setSpotlightOpen(false)}
+          onClose={() => {
+            setSpotlightOpen(false);
+            setSpotlightInitialQuery('');
+          }}
         />
 
         {/* Header Note Password Lock Modal */}
@@ -1341,6 +2178,49 @@ export default function App() {
           }}
           testIdPrefix="header-lock"
         />
+
+        {/* Note Edit History & Last Edited Popover */}
+        {activeNote && !isActiveNoteLockedAndClosed && (
+          <NoteHistoryPopover
+            open={Boolean(historyPopoverAnchor) && view === 'editor'}
+            anchorRect={historyPopoverAnchor}
+            note={activeNote}
+            revisions={revisionsMap[activeNote.id] ?? []}
+            timeFormat={preferences.timeFormat}
+            onRestoreRevision={handleRestoreRevision}
+            onClose={() => setHistoryPopoverAnchor(null)}
+          />
+        )}
+
+        <AnimatePresence>
+          {onboardingOpen && (
+            <OnboardingFlow
+              preferences={preferences}
+              customPalettes={customPalettes}
+              onChangeUserName={handleChangeUserName}
+              onChangePalette={handleChangePalette}
+              onChangeUiSize={handleChangeUiSize}
+              onChangePageDesign={handleChangePageDesign}
+              onChangePageDesignSize={handleChangePageDesignSize}
+              onChangeTextSize={handleChangeTextSize}
+              onChangeLineSpacing={handleChangeLineSpacing}
+              onChangeTextWidth={handleChangeTextWidth}
+              onChangeSound={handleChangeSound}
+              onChangeSoundVolume={handleChangeSoundVolume}
+              onComplete={handleCompleteOnboarding}
+            />
+          )}
+        </AnimatePresence>
+
+        {!(preferences.readerMode && view === 'editor') && (
+          <GlobalJewelCrestOverlay
+            uiSize={preferences.uiSize}
+            dyslexicMode={preferences.dyslexicMode}
+            textSize={preferences.textSize}
+            font={preferences.font}
+          />
+        )}
+
       </div>
     </MotionConfig>
   );

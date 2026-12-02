@@ -1,4 +1,8 @@
-import type { Note } from '../types/neuron';
+import type { Note, TimeFormat } from '../types/neuron';
+import { isDividerLine } from './divider';
+import { stripLatexForPlainDisplay } from './latex';
+import { BOX_META_LINE_REGEX } from './tableBox';
+import { getNoteTags, normalizeTagText, parseTagSearchQuery } from './tags';
 
 export const TRASH_RETENTION_DAYS = 7;
 export const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -52,10 +56,24 @@ export function stripInlineMarkdownForDisplay(input: string): string {
       const cleanAlt = alt.trim();
       return cleanAlt && cleanAlt.toLowerCase() !== 'image' ? cleanAlt : 'photo';
     })
-    // Color markers
+    // Font, color, and alignment markers
+    .replace(/\{font:[a-zA-Z0-9_-]+\}|\{\/font\}/g, '')
     .replace(/\{color:#[0-9a-fA-F]{3,8}\}|\{\/color\}/g, '')
+    .replace(/\s*<!--\s*align:(?:left|center|right|justify)\s*-->/gi, '')
     // Underline html tags
     .replace(/<\/?u>/gi, '')
+    // Multi-word tags #[tag name] -> #tag name
+    .replace(/#\[([^\]\n]+?)\]/g, (_m, inner: string) => {
+      const clean = normalizeTagText(inner);
+      return clean ? `#${clean}` : '';
+    })
+    // Display LaTeX $$...$$ and inline LaTeX $...$
+    .replace(/\$\$([^$\n]+?)\$\$/g, (_m, tex: string) => stripLatexForPlainDisplay(tex))
+    .replace(/\$(?!\s)([^$\n]*?[^\s$\\])\$|\$([A-Za-z0-9\\])\$/g, (_m, a?: string, b?: string) =>
+      stripLatexForPlainDisplay(a ?? b ?? ''),
+    )
+    // Markdown links [label](https://...) -> label
+    .replace(/\[([^\]\n]+?)\]\(((?:https?:\/\/|mailto:)[^\s)\n]+)\)/gi, '$1')
     // Wikilinks [[note]] -> note
     .replace(/\[\[([^\]\n]+?)\]\]/g, '$1')
     // Backtick code
@@ -94,7 +112,7 @@ export function extractCleanDisplayLines(content: string): string[] {
     const trimmed = raw.trim();
     if (!trimmed) continue;
 
-    if (/^:::pixel\s+(?:32|64)$/.test(trimmed)) {
+    if (/^:::pixel\s+(?:16|32|64)$/.test(trimmed)) {
       inPixelBlock = true;
       continue;
     }
@@ -104,9 +122,12 @@ export function extractCleanDisplayLines(content: string): string[] {
       }
       continue;
     }
+    if (trimmed === ':::album' || trimmed === ':::' || BOX_META_LINE_REGEX.test(trimmed)) {
+      continue;
+    }
 
     // Ignore horizontal rules / dividers
-    if (/^(?:---|--|\*\*\*|___)$/.test(trimmed)) continue;
+    if (isDividerLine(trimmed)) continue;
 
     // Handle markdown tables / boxes cleanly (ignore separator lines & empty rows)
     if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
@@ -152,7 +173,7 @@ export function getDefaultInheritedTitle(content: string): string {
 }
 
 export function getNoteTitle(content: string, customTitle?: string): string {
-  const manual = customTitle?.trim();
+  const manual = customTitle ? stripInlineMarkdownForDisplay(customTitle) : '';
   if (manual) return manual;
   return getDefaultInheritedTitle(content);
 }
@@ -230,9 +251,15 @@ export function filterNotes(notes: Note[], query: string): Note[] {
   const sorted = sortNotes(notes);
   if (!q) return sorted;
   return sorted.filter((note) => {
-    const titleMatch = note.title?.toLowerCase().includes(q) ?? false;
+    const titleMatch = note.title
+      ? stripInlineMarkdownForDisplay(note.title).toLowerCase().includes(q)
+      : false;
+    const descMatch = note.description
+      ? stripInlineMarkdownForDisplay(note.description).toLowerCase().includes(q)
+      : false;
     return (
       titleMatch ||
+      descMatch ||
       extractCleanDisplayLines(note.content).join(' ').toLowerCase().includes(q)
     );
   });
@@ -265,6 +292,7 @@ export function searchNotesUniversal(
     }));
   }
 
+  const tagSearch = parseTagSearchQuery(q);
   const results: UniversalSearchResult[] = [];
   for (const note of pool) {
     const isLocked =
@@ -273,22 +301,48 @@ export function searchNotesUniversal(
     const matchLines: UniversalMatchLine[] = [];
     let matchCount = 0;
 
-    if (note.title && note.title.toLowerCase().includes(q)) {
+    if (note.title && stripInlineMarkdownForDisplay(note.title).toLowerCase().includes(q)) {
       matchCount += 1;
     }
 
     if (!isLocked) {
+      if (note.description) {
+        const cleanDesc = stripInlineMarkdownForDisplay(note.description);
+        if (cleanDesc && cleanDesc.toLowerCase().includes(q)) {
+          matchCount += 1;
+          matchLines.push({ lineNumber: 0, text: cleanDesc });
+        }
+      }
+      const noteTags = getNoteTags(note);
+      if (tagSearch !== null) {
+        const matchedTags = noteTags.filter((t) =>
+          tagSearch === '' ? true : t.toLowerCase().includes(tagSearch),
+        );
+        if (matchedTags.length > 0) {
+          matchCount += matchedTags.length;
+        }
+      } else {
+        for (const t of noteTags) {
+          if (t.toLowerCase().includes(q)) {
+            matchCount += 1;
+          }
+        }
+      }
+
       const lines = note.content.split(/\r?\n/);
       let inPixelBlock = false;
 
       lines.forEach((line, idx) => {
         const trimmedLine = line.trim();
-        if (/^:::pixel\s+(?:32|64)$/.test(trimmedLine)) {
+        if (/^:::pixel\s+(?:16|32|64)$/.test(trimmedLine)) {
           inPixelBlock = true;
           return;
         }
         if (inPixelBlock) {
           if (trimmedLine === ':::') inPixelBlock = false;
+          return;
+        }
+        if (trimmedLine === ':::album' || trimmedLine === ':::' || BOX_META_LINE_REGEX.test(trimmedLine)) {
           return;
         }
 
@@ -367,9 +421,63 @@ export function renameNoteInList(
   );
 }
 
+export function updateNoteDescriptionInList(
+  notes: Note[],
+  noteId: string,
+  nextDescription: string,
+  now = Date.now(),
+): Note[] {
+  const hasVisible = stripInlineMarkdownForDisplay(nextDescription).length > 0 || nextDescription.trim().length > 0;
+  return notes.map((note) =>
+    note.id === noteId
+      ? {
+          ...note,
+          description: hasVisible ? nextDescription : undefined,
+          updatedAt: now,
+        }
+      : note,
+  );
+}
+
 export function toggleNotePin(notes: Note[], noteId: string): Note[] {
   return notes.map((note) =>
     note.id === noteId ? { ...note, pinned: !note.pinned } : note,
+  );
+}
+
+export function updateNoteIcon(
+  notes: Note[],
+  noteId: string,
+  icon?: string,
+): Note[] {
+  const cleaned = icon?.trim() || undefined;
+  return notes.map((note) =>
+    note.id === noteId ? { ...note, icon: cleaned } : note,
+  );
+}
+
+export function updateNoteTags(
+  notes: Note[],
+  noteId: string,
+  tags: string[],
+  now = Date.now(),
+): Note[] {
+  const seen = new Map<string, string>();
+  for (const raw of tags) {
+    const clean = normalizeTagText(raw);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) seen.set(key, clean);
+  }
+  const deduped = Array.from(seen.values());
+  return notes.map((note) =>
+    note.id === noteId
+      ? {
+          ...note,
+          tags: deduped.length > 0 ? deduped : undefined,
+          updatedAt: now,
+        }
+      : note,
   );
 }
 
@@ -380,11 +488,15 @@ export function moveNoteToTrash(
   now = Date.now(),
 ): { notes: Note[]; activeNoteId: string } {
   const target = notes.find((n) => n.id === noteId);
-  if (!target) return { notes, activeNoteId };
+  if (!target || target.pinned) return { notes, activeNoteId };
 
   // Empty untouched note can be dropped cleanly rather than cluttering trash
   let nextNotes: Note[];
-  if (target.content.trim() === '') {
+  if (
+    target.content.trim() === '' &&
+    !(target.title?.trim()) &&
+    !(target.description?.trim())
+  ) {
     nextNotes = notes.filter((n) => n.id !== noteId);
   } else {
     nextNotes = notes.map((n) =>
@@ -410,11 +522,24 @@ export function moveAllActiveToTrash(
   notes: Note[],
   now = Date.now(),
 ): { notes: Note[]; activeNoteId: string } {
+  const pinnedActive = notes.filter((n) => !isNoteTrashed(n) && Boolean(n.pinned));
   const trashedPool = notes
-    .filter((n) => isNoteTrashed(n) || n.content.trim() !== '')
+    .filter(
+      (n) =>
+        isNoteTrashed(n) ||
+        (!n.pinned && n.content.trim() !== ''),
+    )
     .map((n) =>
       isNoteTrashed(n) ? n : { ...n, deletedAt: now, pinned: false },
     );
+
+  if (pinnedActive.length > 0) {
+    return {
+      notes: [...pinnedActive, ...trashedPool],
+      activeNoteId: sortNotes(pinnedActive)[0].id,
+    };
+  }
+
   const fresh = createNote('', now);
   return {
     notes: [fresh, ...trashedPool],
@@ -449,7 +574,8 @@ export function deleteNoteById(
 
 export function buildExportFilename(content: string, customTitle?: string): string {
   const cleanLines = extractCleanDisplayLines(content);
-  const rawName = customTitle?.trim() || cleanLines[0] || 'untitled note';
+  const cleanedCustom = customTitle ? stripInlineMarkdownForDisplay(customTitle) : '';
+  const rawName = cleanedCustom || cleanLines[0] || 'untitled note';
   const slug = rawName
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -471,4 +597,72 @@ export function formatRelativeTime(timestamp: number, now = Date.now()): string 
     month: 'short',
     day: 'numeric',
   });
+}
+
+export interface InsightDateInfo {
+  label: string;
+  datePart: string;
+  timePart: string;
+  isPreviousDay: boolean;
+}
+
+export interface FormatInsightDateOptions {
+  now?: number;
+  showTime?: boolean;
+  timeFormat?: TimeFormat;
+}
+
+export function formatInsightDate(
+  timestamp: number,
+  optionsOrNow: number | FormatInsightDateOptions = Date.now(),
+): InsightDateInfo {
+  const opts: FormatInsightDateOptions =
+    typeof optionsOrNow === 'number'
+      ? { now: optionsOrNow }
+      : optionsOrNow;
+  const now = opts.now ?? Date.now();
+  const showTime = opts.showTime !== false;
+  const timeFormat: TimeFormat = opts.timeFormat === '24h' ? '24h' : '12h';
+
+  const target = new Date(timestamp);
+  const current = new Date(now);
+  const targetDay = new Date(
+    target.getFullYear(),
+    target.getMonth(),
+    target.getDate(),
+  ).getTime();
+  const currentDay = new Date(
+    current.getFullYear(),
+    current.getMonth(),
+    current.getDate(),
+  ).getTime();
+
+  const isPreviousDay = targetDay < currentDay;
+  const sameYear = target.getFullYear() === current.getFullYear();
+
+  const datePart = target
+    .toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      ...(sameYear ? {} : { year: 'numeric' }),
+    })
+    .toLowerCase();
+
+  const timePart = target
+    .toLocaleTimeString('en-US', {
+      hour: timeFormat === '24h' ? '2-digit' : 'numeric',
+      minute: '2-digit',
+      hour12: timeFormat === '12h',
+    })
+    .toLowerCase();
+
+  const body = showTime ? `${datePart}, ${timePart}` : datePart;
+  const label = isPreviousDay ? `written on ${body}` : body;
+
+  return {
+    label,
+    datePart,
+    timePart: showTime ? timePart : '',
+    isPreviousDay,
+  };
 }

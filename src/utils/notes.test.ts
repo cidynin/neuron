@@ -8,6 +8,7 @@ import {
   createNote,
   emptyTrash,
   filterNotes,
+  formatInsightDate,
   formatRelativeTime,
   formatTrashDaysRemaining,
   getActiveNotes,
@@ -22,6 +23,7 @@ import {
   sortNotes,
   toggleNotePin,
   updateNoteContent,
+  updateNoteIcon,
 } from './notes';
 
 test('createNote initializes note with timestamps and unpinned state', () => {
@@ -208,3 +210,139 @@ test('searchNotesUniversal shields locked note body text unless unlocked and ign
   assert.equal(searchNotesUniversal([pixelNote], '1024', false).length, 0);
   assert.equal(countWords(pixelNote.content), 4);
 });
+
+test('searchNotesUniversal and display helpers handle tags with spaces and LaTeX formulas', () => {
+  const n1 = createNote(
+    'Calculus lecture\nSolve $\\frac{a}{b} \\times \\pi$ for #[linear algebra] and #[exam prep]',
+    100,
+    'tag-1',
+  );
+  const n2 = createNote('Grocery #[weekly shopping]\nBuy apples', 200, 'tag-2');
+
+  const tagMatches = searchNotesUniversal([n1, n2], '#linear algebra', false);
+  assert.equal(tagMatches.length, 1);
+  assert.equal(tagMatches[0].note.id, 'tag-1');
+  assert.ok(tagMatches[0].matchLines[0].text.includes('#linear algebra'));
+  assert.ok(tagMatches[0].matchLines[0].text.includes('(a)/(b) × π'));
+});
+
+test('updateNoteIcon assigns and clears emoji icon without mutating updatedAt', () => {
+  const n1 = createNote('brainstorm', 5000, 'n1');
+  const withIcon = updateNoteIcon([n1], 'n1', '💡');
+  assert.equal(withIcon[0].icon, '💡');
+  assert.equal(withIcon[0].updatedAt, 5000);
+
+  const cleared = updateNoteIcon(withIcon, 'n1', '   ');
+  assert.equal(cleared[0].icon, undefined);
+  assert.equal(cleared[0].updatedAt, 5000);
+});
+
+test('formatInsightDate distinguishes same-day vs previous-day writing dates cleanly', () => {
+  const now = new Date(2026, 4, 15, 16, 30, 0).getTime();
+  const sameDayTs = new Date(2026, 4, 15, 9, 5, 0).getTime();
+  const yesterdayTs = new Date(2026, 4, 14, 21, 15, 0).getTime();
+  const prevYearTs = new Date(2025, 10, 3, 8, 0, 0).getTime();
+
+  const todayInfo = formatInsightDate(sameDayTs, now);
+  assert.equal(todayInfo.isPreviousDay, false);
+  assert.ok(!todayInfo.label.startsWith('written on'));
+  assert.ok(todayInfo.label.includes('may 15'));
+
+  const prevDayInfo = formatInsightDate(yesterdayTs, now);
+  assert.equal(prevDayInfo.isPreviousDay, true);
+  assert.ok(prevDayInfo.label.startsWith('written on '));
+  assert.ok(prevDayInfo.label.includes('may 14'));
+
+  const prevYearInfo = formatInsightDate(prevYearTs, now);
+  assert.equal(prevYearInfo.isPreviousDay, true);
+  assert.ok(prevYearInfo.label.includes('2025'));
+
+  // 24h mode and hidden time (date-only) mode
+  const info24 = formatInsightDate(yesterdayTs, {
+    now,
+    showTime: true,
+    timeFormat: '24h',
+  });
+  assert.ok(info24.label.includes('21:15'));
+  assert.ok(info24.label.startsWith('written on may 14'));
+
+  const dateOnly = formatInsightDate(yesterdayTs, {
+    now,
+    showTime: false,
+    timeFormat: '24h',
+  });
+  assert.equal(dateOnly.label, 'written on may 14');
+  assert.equal(dateOnly.timePart, '');
+
+  const sameDayDateOnly = formatInsightDate(sameDayTs, {
+    now,
+    showTime: false,
+  });
+  assert.equal(sameDayDateOnly.label, 'may 15');
+});
+
+import {
+  moveAllActiveToTrash,
+  updateNoteDescriptionInList,
+  updateNoteTags,
+} from './notes';
+
+test('updateNoteTags and searchNotesUniversal support note intro tags cleanly', () => {
+  const n1 = createNote('plain body without inline hashtag', 100, 'n1');
+  const updated = updateNoteTags([n1], 'n1', ['Deep Work', 'deep work', '  Reading List  '], 500);
+  assert.deepEqual(updated[0].tags, ['Deep Work', 'Reading List']);
+  assert.equal(updated[0].updatedAt, 500);
+
+  const hits = searchNotesUniversal(updated, '#deep work', false);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].note.id, 'n1');
+});
+
+test('pin-delete guard blocks moving pinned notes to trash until unpinned', () => {
+  const pinned = { ...createNote('important pinned note', 200, 'p1'), pinned: true };
+  const unpinned = createNote('regular note', 300, 'n2');
+
+  const blocked = moveNoteToTrash([pinned, unpinned], 'p1', 'p1', 400);
+  assert.equal(getActiveNotes(blocked.notes).length, 2);
+  assert.equal(getTrashedNotes(blocked.notes).length, 0);
+  assert.equal(blocked.activeNoteId, 'p1');
+
+  const clearedAll = moveAllActiveToTrash([pinned, unpinned], 500);
+  assert.deepEqual(
+    getActiveNotes(clearedAll.notes).map((n) => n.id),
+    ['p1'],
+  );
+  assert.deepEqual(
+    getTrashedNotes(clearedAll.notes).map((n) => n.id),
+    ['n2'],
+  );
+
+  // After unpinning, deleting succeeds
+  const afterUnpin = toggleNotePin(blocked.notes, 'p1');
+  const allowed = moveNoteToTrash(afterUnpin, 'p1', 'p1', 600);
+  assert.equal(getTrashedNotes(allowed.notes).length, 1);
+  assert.equal(allowed.activeNoteId, 'n2');
+});
+
+test('updateNoteDescriptionInList, formatted titles, and search strip font/align markers cleanly', () => {
+  const base = createNote('hello {font:fraunces}**world**{/font} <!-- align:center -->', 100, 'd1');
+  assert.equal(countWords(base.content), 2);
+
+  const titled = renameNoteInList([base], 'd1', '{font:sora}**Focus Plan**{/font} <!-- align:right -->', 200);
+  assert.equal(getNoteTitle(titled[0].content, titled[0].title), 'Focus Plan');
+
+  const described = updateNoteDescriptionInList(
+    titled,
+    'd1',
+    '{color:#ea7b7b}weekly milestones{/color} <!-- align:center -->',
+    300,
+  );
+  assert.equal(described[0].description, '{color:#ea7b7b}weekly milestones{/color} <!-- align:center -->');
+
+  const hits = searchNotesUniversal(described, 'milestones', false);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].note.id, 'd1');
+  assert.equal(hits[0].matchLines[0].text, 'weekly milestones');
+  assert.equal(filterNotes(described, 'milestones').length, 1);
+});
+

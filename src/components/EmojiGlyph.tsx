@@ -77,7 +77,7 @@ export function EmojiGlyph({
   }
 
   if (!activeUrl) {
-    return <span className={className}>{emoji}</span>;
+    return <span className={`inline-flex items-center justify-center leading-none ${className}`}>{emoji}</span>;
   }
 
   if (preserveAdvance) {
@@ -151,9 +151,11 @@ export function UiEmoji({ emoji, enabled, vendor, className = '' }: UiEmojiProps
   return (
     <span
       aria-hidden="true"
-      className={`inline-flex shrink-0 items-center leading-none text-[var(--neuron-text)] ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center leading-none text-[var(--neuron-text)] ${className}`}
     >
-      <EmojiGlyph emoji={emoji} vendor={vendor} />
+      <span className="inline-flex h-[1.35em] w-[1.35em] items-center justify-center text-[1.32em] leading-none">
+        <EmojiGlyph emoji={emoji} vendor={vendor} />
+      </span>
     </span>
   );
 }

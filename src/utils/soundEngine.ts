@@ -70,7 +70,7 @@ const decodingSoundIds = new Set<string>();
 const failedDecodeSoundIds = new Set<string>();
 const htmlAudioPoolMap = new Map<string, { elements: HTMLAudioElement[]; cursor: number }>();
 
-function getAudioContext(): AudioContext | null {
+function getAudioContext(resumeIfSuspended = true): AudioContext | null {
   if (typeof window === 'undefined') return null;
   const Ctx =
     window.AudioContext ||
@@ -83,10 +83,31 @@ function getAudioContext(): AudioContext | null {
       return null;
     }
   }
-  if (sharedAudioCtx.state === 'suspended') {
+  if (resumeIfSuspended && sharedAudioCtx.state === 'suspended') {
     sharedAudioCtx.resume().catch(() => {});
   }
   return sharedAudioCtx;
+}
+
+/**
+ * Call synchronously inside user gesture handlers (click / keydown) so browser
+ * autoplay policies unlock the shared WebAudio context before scheduled typing audio.
+ */
+export function unlockTypingAudio(): void {
+  const ctx = getAudioContext(true);
+  if (!ctx) return;
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    const buffer = ctx.createBuffer(1, 1, 22050);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    source.start(0);
+  } catch {
+    // Ignore audio hardware unlock issues
+  }
 }
 
 function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
@@ -179,7 +200,7 @@ export function registerCustomSoundPack(pack: CustomSoundPack): void {
     customSoundBufferCache.delete(pack.id);
     failedDecodeSoundIds.delete(pack.id);
     htmlAudioPoolMap.delete(pack.id);
-    const ctx = getAudioContext();
+    const ctx = getAudioContext(false);
     if (ctx) {
       void decodeCustomSoundDataUrl(ctx, pack.id, pack.dataUrl);
     }
@@ -257,9 +278,28 @@ export function playTypingSound(
   }
   lastKeySoundMs = nowMs;
 
-  const ctx = getAudioContext();
+  const ctx = getAudioContext(true);
   if (!ctx) return;
 
+  if (ctx.state === 'suspended') {
+    void ctx
+      .resume()
+      .then(() => {
+        playTypingSoundOnContext(ctx, sound, kind, volume);
+      })
+      .catch(() => {});
+    return;
+  }
+
+  playTypingSoundOnContext(ctx, sound, kind, volume);
+}
+
+function playTypingSoundOnContext(
+  ctx: AudioContext,
+  sound: SoundId,
+  kind: KeyStrokeKind,
+  volume: SoundVolume,
+): void {
   const mult = getSoundVolumeMultiplier(volume);
   const scaleGain = (base: number) => Math.min(0.85, base * mult);
   const now = ctx.currentTime;

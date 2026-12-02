@@ -11,11 +11,6 @@ const EMOJI_DATA = dataByEmojiRaw as Record<string, EmojiMeta>;
 
 export const EMOJI_VENDORS: EmojiVendorOption[] = [
   {
-    id: 'native',
-    label: 'system',
-    source: 'device os font',
-  },
-  {
     id: 'apple',
     label: 'apple',
     source: 'emoji-datasource / emojipedia',
@@ -74,31 +69,6 @@ export const EMOJI_VENDORS: EmojiVendorOption[] = [
       'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/{code_no_fe0f}.svg',
   },
   {
-    id: 'facebook',
-    label: 'facebook',
-    source: 'meta emoji set',
-    urlTemplate:
-      'https://cdn.jsdelivr.net/npm/emoji-datasource-facebook@15.1.2/img/facebook/64/{code}.png',
-    emojipediaVendor: 'facebook',
-    emojipediaRev: '355',
-  },
-  {
-    id: 'joypixels',
-    label: 'joypixels',
-    source: 'joypixels 64px',
-    urlTemplate:
-      'https://cdn.jsdelivr.net/npm/emoji-assets@latest/png/64/{code_no_fe0f}.png',
-    emojipediaVendor: 'joypixels',
-    emojipediaRev: '340',
-  },
-  {
-    id: 'openmoji',
-    label: 'openmoji',
-    source: 'openmoji color svg',
-    urlTemplate:
-      'https://cdn.jsdelivr.net/npm/openmoji@15.1.0/color/svg/{CODE_NO_FE0F}.svg',
-  },
-  {
     id: 'blobmoji',
     label: 'blobmoji',
     source: 'classic android blobs',
@@ -118,8 +88,6 @@ const EMOJIPEDIA_EXTRA_REVS: Record<string, { label: string; rev: string }> = {
   google: { label: 'google', rev: '412' },
   samsung: { label: 'samsung', rev: '405' },
   whatsapp: { label: 'whatsapp', rev: '401' },
-  facebook: { label: 'facebook', rev: '355' },
-  joypixels: { label: 'joypixels', rev: '340' },
 };
 
 export function getEmojiVendorById(
@@ -339,12 +307,6 @@ export function parseEmojiVendorInput(rawInput: string): EmojiVendorOption {
     twitter: 'twitter',
     twemoji: 'twitter',
     x: 'twitter',
-    facebook: 'facebook',
-    meta: 'facebook',
-    messenger: 'facebook',
-    joypixels: 'joypixels',
-    emojione: 'joypixels',
-    openmoji: 'openmoji',
     blobmoji: 'blobmoji',
     blob: 'blobmoji',
   };

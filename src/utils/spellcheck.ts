@@ -644,6 +644,12 @@ const COMMON_PRIORITY_WORDS = [
   'sometimes', 'really', 'actually', 'probably', 'especially', 'friends', 'friend',
   'family', 'home', 'house', 'room', 'school', 'work', 'money', 'love', 'help',
   'start', 'begin', 'keep', 'hold', 'turn', 'ask', 'feel', 'try', 'leave', 'call',
+  'anywhere', 'somewhere', 'everywhere', 'nowhere', 'everyone', 'someone', 'anyone',
+  'everything', 'something', 'anything', 'palettes', 'disappeared', 'disappear',
+  'annoying', 'annoyed', 'annoy', 'settings', 'useful', 'laggy', 'relaxed',
+  'sessions', 'session', 'timer', 'export', 'search', 'refreshed', 'refresh',
+  'confused', 'confusing', 'organize', 'organise', 'favorite', 'favourite',
+  'tested', 'started', 'picked', 'picking', 'typing', 'written',
 ];
 
 const COMMON_PRIORITY_SET = new Set(COMMON_PRIORITY_WORDS);
@@ -1015,6 +1021,22 @@ const AUTOCORRECT_TYPOS: Record<string, string> = {
   tounge: 'tongue',
   truely: 'truly',
   writting: 'writing',
+  realy: 'really',
+  actualy: 'actually',
+  anywere: 'anywhere',
+  somewere: 'somewhere',
+  everywere: 'everywhere',
+  nowere: 'nowhere',
+  pallete: 'palette',
+  pallette: 'palette',
+  dissapeared: 'disappeared',
+  disapeared: 'disappeared',
+  dissapear: 'disappear',
+  disapear: 'disappear',
+  anoying: 'annoying',
+  anoyed: 'annoyed',
+  usefull: 'useful',
+  usfull: 'useful',
   tset: 'test',
   speling: 'spelling',
   quik: 'quick',
@@ -1022,6 +1044,25 @@ const AUTOCORRECT_TYPOS: Record<string, string> = {
   wrold: 'world',
   mispelled: 'misspelled',
 };
+
+const LOWERCASE_I_CONTRACTIONS: Record<string, string> = {
+  "i'm": "I'm",
+  "i've": "I've",
+  "i'll": "I'll",
+  "i'd": "I'd",
+};
+
+export function getKnownTypoReplacement(
+  rawWord: string,
+  customWords: Set<string> = new Set(),
+  ignoredWords: Set<string> = new Set(),
+): string | null {
+  const clean = normalizeWordToken(rawWord);
+  if (!clean) return null;
+  if (customWords.has(clean) || ignoredWords.has(clean)) return null;
+  const direct = AUTOCORRECT_TYPOS[clean];
+  return direct && direct !== clean ? preserveWordCase(rawWord, direct) : null;
+}
 
 function preserveWordCase(original: string, replacement: string): string {
   if (
@@ -1036,14 +1077,24 @@ function preserveWordCase(original: string, replacement: string): string {
 
 /**
  * Returns an automatic typo correction only when confidence is unambiguous:
- * either an explicit common-typo match or a unique 1-edit match against everyday priority words.
+ * standalone lowercase "i", lowercase "i'm/i've/i'll/i'd", an explicit common-typo match,
+ * or a unique 1-edit match against everyday priority words.
  */
 export function getAutocorrectReplacement(
   rawWord: string,
   customWords: Set<string> = new Set(),
   ignoredWords: Set<string> = new Set(),
 ): string | null {
-  if (!rawWord || rawWord.length < 3 || rawWord.length > 28) return null;
+  if (!rawWord || rawWord.length > 28) return null;
+
+  // Standalone lowercase pronoun `i` -> `I`
+  if (rawWord === 'i') {
+    if (customWords.has('i') || ignoredWords.has('i')) return null;
+    return 'I';
+  }
+
+  if (rawWord.length < 3) return null;
+
   // Never alter ALL-CAPS acronyms or internal camelCase identifiers
   if (rawWord === rawWord.toUpperCase() && rawWord !== rawWord.toLowerCase()) {
     return null;
@@ -1052,12 +1103,19 @@ export function getAutocorrectReplacement(
     return null;
   }
 
+  const clean = normalizeWordToken(rawWord);
+  if (!clean || clean.length < 3) return null;
+
+  if (!customWords.has(clean) && !ignoredWords.has(clean)) {
+    const iContr = LOWERCASE_I_CONTRACTIONS[clean];
+    if (iContr && rawWord[0] === 'i') {
+      return iContr;
+    }
+  }
+
   if (isWordCorrect(rawWord, customWords, ignoredWords)) {
     return null;
   }
-
-  const clean = normalizeWordToken(rawWord);
-  if (!clean || clean.length < 3) return null;
 
   const direct = AUTOCORRECT_TYPOS[clean];
   if (direct && direct !== clean) {

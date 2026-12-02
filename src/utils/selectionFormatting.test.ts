@@ -130,3 +130,35 @@ test('isLightHexColor distinguishes light cream pigments from dark or saturated 
   assert.equal(isLightHexColor('#5d3647'), false);
   assert.equal(isLightHexColor('#ea7b7b'), false);
 });
+
+test('getSelectionFormattingState detects activeFont and consistent vs mixed line alignment', () => {
+  const doc = [
+    '{font:fraunces}alpha{/font} beta <!-- align:center -->',
+    '{font:fraunces}gamma{/font} <!-- align:center -->',
+    'plain <!-- align:right -->',
+  ].join('\n');
+  const parsed = parseMarkdownLines(doc);
+
+  const single = getSelectionFormattingState(parsed, {
+    mode: 'single',
+    lineIndex: 0,
+    start: 0,
+    end: 5,
+  });
+  assert.equal(single.activeFont, 'fraunces');
+  assert.equal(single.textAlign, 'center');
+
+  const multiAligned = getSelectionFormattingState(parsed, {
+    mode: 'multi',
+    multiSelection: { anchorLine: 0, anchorOffset: 0, focusLine: 1, focusOffset: 5 },
+  });
+  assert.equal(multiAligned.textAlign, 'center');
+  assert.equal(multiAligned.activeFont, undefined);
+
+  const mixedAlign = getSelectionFormattingState(parsed, {
+    mode: 'multi',
+    multiSelection: { anchorLine: 1, anchorOffset: 0, focusLine: 2, focusOffset: 5 },
+  });
+  assert.equal(mixedAlign.textAlign, undefined);
+});
+

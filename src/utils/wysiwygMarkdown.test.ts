@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyExplicitStyleToRange,
   applyRunColor,
+  clearRunsFormat,
   domToInlineMarkdown,
   expandPlainRunsInlineShortcuts,
   findEmojiShortcodeMatch,
+  formatTypingStyleAttribute,
+  getEffectiveStyleAtOffset,
   inlineMarkdownToHtml,
   inlineMarkdownToRuns,
   replaceVisibleRangeInRuns,
@@ -14,6 +18,7 @@ import {
   runsToPlainText,
   stepVisibleOffsetByGrapheme,
   toggleRunFormat,
+  toggleTypingStyleProp,
   type DomNodeLike,
 } from './wysiwygMarkdown';
 
@@ -239,3 +244,147 @@ test('findEmojiShortcodeMatch triggers at start, after space/(, after emojis, an
   assert.equal(findEmojiShortcodeMatch('https://example.com'), null);
   assert.equal(findEmojiShortcodeMatch('foo:bar'), null);
 });
+
+test('collapsed-caret typing style helpers track, stamp, and clear inline marks cleanly', () => {
+  const runs = inlineMarkdownToRuns('hello **world**');
+  assert.deepEqual(getEffectiveStyleAtOffset(runs, 3), {});
+  assert.deepEqual(getEffectiveStyleAtOffset(runs, 11), { bold: true });
+
+  // Turn bold OFF at end of **world** and stamp newly typed " !"
+  const offBold = toggleTypingStyleProp(getEffectiveStyleAtOffset(runs, 11), 'bold');
+  assert.deepEqual(offBold, {});
+  assert.equal(formatTypingStyleAttribute(offBold), '');
+
+  const typedAfter = inlineMarkdownToRuns('hello **world !**');
+  const stamped = applyExplicitStyleToRange(typedAfter, 11, 13, offBold);
+  assert.equal(runsToInlineMarkdown(stamped), 'hello **world** !');
+
+  // Toggle strike and code on selected text, then clear formatting
+  const base = inlineMarkdownToRuns('sample text');
+  const struck = toggleRunFormat(base, 0, 6, 'strike');
+  assert.equal(runsToInlineMarkdown(struck), '~~sample~~ text');
+  const coded = toggleRunFormat(struck, 7, 11, 'code');
+  assert.equal(runsToInlineMarkdown(coded), '~~sample~~ `text`');
+  const cleared = clearRunsFormat(coded, 0, 11);
+  assert.equal(runsToInlineMarkdown(cleared), 'sample text');
+});
+
+test('multi-word tags #[tag with spaces] round-trip atomically in markdown, HTML, and DOM', () => {
+  const md = 'study #[machine learning] and #[to do] today';
+  const runs = inlineMarkdownToRuns(md);
+  assert.equal(runs[1].tag, true);
+  assert.equal(runs[1].text, 'machine learning');
+  assert.equal(runs[3].tag, true);
+  assert.equal(runs[3].text, 'to do');
+  assert.equal(runsToInlineMarkdown(runs), md);
+
+  const html = runsToHtml(runs);
+  assert.ok(html.includes('data-tag="machine learning"'));
+  assert.ok(html.includes('class="neuron-tag"'));
+
+  // Adjacent tags must not merge into one tag
+  const adj = inlineMarkdownToRuns('#[first tag]#[second tag]');
+  assert.equal(adj.length, 2);
+  assert.equal(runsToInlineMarkdown(adj), '#[first tag]#[second tag]');
+
+  const root = makeElement('div', {}, [
+    makeText('note '),
+    makeElement('span', { 'data-tag': 'calculus notes' }, [makeText('#calculus notes')]),
+  ]);
+  assert.equal(domToInlineMarkdown(root), 'note #[calculus notes]');
+});
+
+test('inline and display LaTeX render cleanly via KaTeX without false-triggering currency', () => {
+  const md = 'Euler $e^{i\\pi} + 1 = 0$ and sum $$\\sum_{i=1}^{n} i$$';
+  const runs = inlineMarkdownToRuns(md);
+  assert.equal(runs[1].latex, true);
+  assert.equal(runs[1].latexDisplay, undefined);
+  assert.equal(runs[1].text, 'e^{i\\pi} + 1 = 0');
+  assert.equal(runs[3].latex, true);
+  assert.equal(runs[3].latexDisplay, true);
+  assert.equal(runsToInlineMarkdown(runs), md);
+
+  const html = runsToHtml(runs);
+  assert.ok(html.includes('data-latex="e^{i\\pi} + 1 = 0"'));
+  assert.ok(html.includes('katex'));
+  assert.ok(html.includes('data-latex-display="1"'));
+
+  // Currency values with spaces must remain plain text
+  const currency = inlineMarkdownToRuns('costs $10 and $20 total');
+  assert.equal(currency.length, 1);
+  assert.equal(currency[0].latex, undefined);
+});
+
+import { normalizeExternalLinkHref } from './wysiwygMarkdown';
+
+test('external URLs and [label](url) links parse, render as clickable anchors, and round-trip cleanly', () => {
+  const md = 'Visit https://example.com/docs. Check [React](https://react.dev) and www.wikipedia.org!';
+  const runs = inlineMarkdownToRuns(md);
+
+  const bareRun = runs.find((r) => r.text === 'https://example.com/docs');
+  assert.equal(bareRun?.link, 'https://example.com/docs');
+  const mdLinkRun = runs.find((r) => r.text === 'React');
+  assert.equal(mdLinkRun?.link, 'https://react.dev');
+  const wwwRun = runs.find((r) => r.text === 'www.wikipedia.org');
+  assert.equal(wwwRun?.link, 'https://www.wikipedia.org');
+
+  assert.equal(runsToInlineMarkdown(runs), md);
+
+  const html = runsToHtml(runs);
+  assert.ok(html.includes('<a href="https://example.com/docs" data-neuron-link="https://example.com/docs"'));
+  assert.ok(html.includes('target="_blank" rel="noopener noreferrer"'));
+  assert.ok(html.includes('class="neuron-link"'));
+
+  // Live typing expansion turns typed URL into clickable link immediately
+  const live = expandPlainRunsInlineShortcuts([{ text: 'open https://openai.com' }], 23);
+  assert.equal(live.changed, true);
+  assert.equal(live.runs[1].link, 'https://openai.com');
+
+  // Dangerous schemes rejected
+  assert.equal(normalizeExternalLinkHref('javascript:alert(1)'), null);
+  assert.equal(normalizeExternalLinkHref('neuron-img://img-1'), null);
+});
+
+import { applyRunFont } from './wysiwygMarkdown';
+
+test('applyRunFont supports per-selection fonts across inline markdown, HTML, DOM recovery, and clear', () => {
+  const base = inlineMarkdownToRuns('hello {color:#f44b7a}**world**{/color}');
+  const styled = applyRunFont(base, 6, 11, 'fraunces');
+  assert.equal(
+    runsToInlineMarkdown(styled),
+    'hello {font:fraunces}{color:#f44b7a}**world**{/color}{/font}',
+  );
+  assert.equal(runsToPlainText(styled), 'hello world');
+
+  const html = runsToHtml(styled);
+  assert.ok(html.includes('data-neuron-font="fraunces"'));
+  assert.ok(html.includes("font-family: 'Fraunces'"));
+
+  const domRoot = makeElement('div', {}, [
+    makeText('hello '),
+    makeElement(
+      'span',
+      { 'data-neuron-font': 'fraunces' },
+      [
+        makeElement(
+          'span',
+          { 'data-neuron-color': '#f44b7a' },
+          [makeElement('strong', {}, [makeText('world')])],
+          '#f44b7a',
+        ),
+      ],
+    ),
+  ]);
+  assert.equal(
+    domToInlineMarkdown(domRoot),
+    'hello {font:fraunces}{color:#f44b7a}**world**{/color}{/font}',
+  );
+
+  // Resetting to default font or clearing removes font tag
+  assert.equal(
+    runsToInlineMarkdown(applyRunFont(styled, 6, 11, null)),
+    'hello {color:#f44b7a}**world**{/color}',
+  );
+  assert.equal(runsToInlineMarkdown(clearRunsFormat(styled, 6, 11)), 'hello world');
+});
+

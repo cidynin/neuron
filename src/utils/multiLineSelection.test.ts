@@ -48,3 +48,27 @@ test('upward mouse drag from line 2 to line 0 normalizes, extracts, formats, col
   assert.equal(deleted.nextLineIndex, 0);
   assert.equal(deleted.nextCaretOffset, 6);
 });
+
+import {
+  applyMultiLineAlignment,
+  applyMultiLineFont,
+} from './multiLineSelection';
+
+test('applyMultiLineFont and applyMultiLineAlignment work across lines and preserve alignment suffixes', () => {
+  const doc = 'first line <!-- align:center -->\nsecond line';
+  const parsed = parseMarkdownLines(doc);
+  const sel = { anchorLine: 0, anchorOffset: 6, focusLine: 1, focusOffset: 6 };
+
+  const withFont = applyMultiLineFont(doc, parsed, sel, 'sora');
+  assert.equal(
+    withFont,
+    'first {font:sora}line{/font} <!-- align:center -->\n{font:sora}second{/font} line',
+  );
+
+  const aligned = applyMultiLineAlignment(withFont, parseMarkdownLines(withFont), sel, 'right');
+  assert.equal(
+    aligned,
+    'first {font:sora}line{/font} <!-- align:right -->\n{font:sora}second{/font} line <!-- align:right -->',
+  );
+});
+

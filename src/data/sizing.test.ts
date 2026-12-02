@@ -56,11 +56,16 @@ test('Line spacing and text width options cover 3 valid presets each', () => {
 
   assert.deepEqual(
     TEXT_WIDTH_OPTIONS.map((o) => o.id),
-    ['narrow', 'default', 'wide'],
+    ['default', 'wide'],
   );
+  assert.equal(isValidTextWidth('narrow'), false);
+  assert.equal(isValidTextWidth('default'), true);
   assert.equal(isValidTextWidth('wide'), true);
   assert.equal(isValidTextWidth('full'), false);
+  assert.equal(getTextWidthById('narrow' as never).id, 'default');
   assert.equal(getTextWidthById('invalid' as never).id, 'default');
+  assert.equal(TEXT_WIDTH_OPTIONS[0].maxWidthCss, '66rem');
+  assert.equal(TEXT_WIDTH_OPTIONS[1].maxWidthCss, '90rem');
 });
 
 test('Size validators and lookups reject invalid values and fall back cleanly', () => {
@@ -76,7 +81,37 @@ test('Size validators and lookups reject invalid values and fall back cleanly', 
   assert.equal(getTextSizeById('invalid' as never).id, 'medium');
 });
 
-test('Removed palette (cerulean blossom) and font (JetBrains Mono) are excluded', () => {
+test('Removed palette (cerulean blossom) and font (JetBrains Mono, IBM Plex Serif) are excluded and 16 default fonts exist', () => {
   assert.equal(PALETTES.some((p) => p.id === 'cerulean-blossom'), false);
-  assert.equal(FONT_OPTIONS.some((f) => f.id === 'code' || f.familyLabel.includes('JetBrains')), false);
+  assert.equal(
+    FONT_OPTIONS.some(
+      (f) =>
+        f.id === 'code' ||
+        f.id === 'plex-serif' ||
+        f.familyLabel.includes('JetBrains') ||
+        f.familyLabel === 'IBM Plex Serif',
+    ),
+    false,
+  );
+  assert.deepEqual(
+    FONT_OPTIONS.map((f) => f.familyLabel),
+    [
+      'Google Sans Flex',
+      'Google Sans Code',
+      'Lora',
+      'Gaegu',
+      'Varela Round',
+      'Montserrat',
+      'Crimson Pro',
+      'Fraunces',
+      'Space Grotesk',
+      'Barlow',
+      'Sora',
+      'Instrument Sans',
+      'Fredoka',
+      'Instrument Serif',
+      'DM Serif Display',
+      'Averia Serif Libre',
+    ],
+  );
 });

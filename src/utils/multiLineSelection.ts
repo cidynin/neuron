@@ -1,10 +1,14 @@
+import type { TextAlignMode } from '../types/neuron';
 import {
+  applyAlignmentToRawLine,
   applyHeadingToRawLine,
+  splitParsedLineParts,
   toggleRawLinePrefix,
   type ParsedLine,
 } from './obsidianMarkdown';
 import {
   applyRunColor,
+  applyRunFont,
   inlineMarkdownToRuns,
   runsToInlineMarkdown,
   runsToPlainText,
@@ -78,7 +82,7 @@ export function extractMultiLinePlainText(
   for (let i = norm.startLine; i <= norm.endLine; i++) {
     const parsed = parsedLines[i];
     if (!parsed) continue;
-    const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
+    const { bodyMd } = splitParsedLineParts(parsed);
     const plain = runsToPlainText(inlineMarkdownToRuns(bodyMd));
     const bounds = getLineVisibleSliceBounds(i, plain.length, norm);
     if (bounds) {
@@ -102,18 +106,15 @@ export function replaceMultiLineRange(
     return { nextContent: content, nextLineIndex: norm.startLine, nextCaretOffset: norm.startOffset };
   }
 
-  const startPrefix = startParsed.raw.slice(0, startParsed.bodyStart - startParsed.start);
-  const startRuns = inlineMarkdownToRuns(
-    startParsed.raw.slice(startParsed.bodyStart - startParsed.start),
-  );
+  const startParts = splitParsedLineParts(startParsed);
+  const startRuns = inlineMarkdownToRuns(startParts.bodyMd);
   const startPlainLen = runsToPlainText(startRuns).length;
   const clampedStart = Math.min(norm.startOffset, startPlainLen);
   const headSplit = splitRunsAt(startRuns, clampedStart);
   const headRuns = headSplit.out.slice(0, headSplit.index);
 
-  const endRuns = inlineMarkdownToRuns(
-    endParsed.raw.slice(endParsed.bodyStart - endParsed.start),
-  );
+  const endParts = splitParsedLineParts(endParsed);
+  const endRuns = inlineMarkdownToRuns(endParts.bodyMd);
   const endPlainLen = runsToPlainText(endRuns).length;
   const clampedEnd = Math.min(norm.endOffset, endPlainLen);
   const tailSplit = splitRunsAt(endRuns, clampedEnd);
@@ -128,7 +129,7 @@ export function replaceMultiLineRange(
     rawLines.splice(
       norm.startLine,
       norm.endLine - norm.startLine + 1,
-      startPrefix + mergedMd,
+      startParts.prefix + mergedMd + startParts.suffix,
     );
     return {
       nextContent: rawLines.join('\n'),
@@ -138,10 +139,14 @@ export function replaceMultiLineRange(
   }
 
   const firstRaw =
-    startPrefix + runsToInlineMarkdown([...headRuns, ...(insertParts[0] ? [{ text: insertParts[0] }] : [])]);
+    startParts.prefix +
+    runsToInlineMarkdown([...headRuns, ...(insertParts[0] ? [{ text: insertParts[0] }] : [])]) +
+    startParts.suffix;
   const middleRaws = insertParts.slice(1, -1);
   const lastText = insertParts[insertParts.length - 1];
-  const lastRaw = runsToInlineMarkdown([...(lastText ? [{ text: lastText }] : []), ...tailRuns]);
+  const lastRaw =
+    runsToInlineMarkdown([...(lastText ? [{ text: lastText }] : []), ...tailRuns]) +
+    endParts.suffix;
 
   rawLines.splice(
     norm.startLine,
@@ -168,14 +173,13 @@ export function applyMultiLineInlineToggle(
   for (let i = norm.startLine; i <= norm.endLine; i++) {
     const parsed = parsedLines[i];
     if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
-    const prefix = parsed.raw.slice(0, parsed.bodyStart - parsed.start);
-    const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
+    const { prefix, bodyMd, suffix } = splitParsedLineParts(parsed);
     const runs = inlineMarkdownToRuns(bodyMd);
     const plainLen = runsToPlainText(runs).length;
     const bounds = getLineVisibleSliceBounds(i, plainLen, norm);
     if (!bounds || bounds.start === bounds.end) continue;
     rawLines[i] =
-      prefix + runsToInlineMarkdown(toggleRunFormat(runs, bounds.start, bounds.end, prop));
+      prefix + runsToInlineMarkdown(toggleRunFormat(runs, bounds.start, bounds.end, prop)) + suffix;
   }
   return rawLines.join('\n');
 }
@@ -191,14 +195,51 @@ export function applyMultiLineColor(
   for (let i = norm.startLine; i <= norm.endLine; i++) {
     const parsed = parsedLines[i];
     if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
-    const prefix = parsed.raw.slice(0, parsed.bodyStart - parsed.start);
-    const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
+    const { prefix, bodyMd, suffix } = splitParsedLineParts(parsed);
     const runs = inlineMarkdownToRuns(bodyMd);
     const plainLen = runsToPlainText(runs).length;
     const bounds = getLineVisibleSliceBounds(i, plainLen, norm);
     if (!bounds || bounds.start === bounds.end) continue;
     rawLines[i] =
-      prefix + runsToInlineMarkdown(applyRunColor(runs, bounds.start, bounds.end, hex));
+      prefix + runsToInlineMarkdown(applyRunColor(runs, bounds.start, bounds.end, hex)) + suffix;
+  }
+  return rawLines.join('\n');
+}
+
+export function applyMultiLineFont(
+  content: string,
+  parsedLines: ParsedLine[],
+  sel: MultiLineSelection,
+  fontId: string | null,
+): string {
+  const norm = normalizeMultiLineSelection(sel);
+  const rawLines = content.split('\n');
+  for (let i = norm.startLine; i <= norm.endLine; i++) {
+    const parsed = parsedLines[i];
+    if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
+    const { prefix, bodyMd, suffix } = splitParsedLineParts(parsed);
+    const runs = inlineMarkdownToRuns(bodyMd);
+    const plainLen = runsToPlainText(runs).length;
+    const bounds = getLineVisibleSliceBounds(i, plainLen, norm);
+    if (!bounds || bounds.start === bounds.end) continue;
+    rawLines[i] =
+      prefix + runsToInlineMarkdown(applyRunFont(runs, bounds.start, bounds.end, fontId)) + suffix;
+  }
+  return rawLines.join('\n');
+}
+
+export function applyMultiLineAlignment(
+  content: string,
+  parsedLines: ParsedLine[],
+  sel: MultiLineSelection,
+  align: TextAlignMode,
+): string {
+  const norm = normalizeMultiLineSelection(sel);
+  const rawLines = content.split('\n');
+  for (let i = norm.startLine; i <= norm.endLine; i++) {
+    const parsed = parsedLines[i];
+    if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') continue;
+    rawLines[i] = applyAlignmentToRawLine(parsed.raw, align);
   }
   return rawLines.join('\n');
 }

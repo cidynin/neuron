@@ -2,9 +2,11 @@ import type {
   ColorPalette,
   EmojiVendorOption,
   FontOption,
+  HarperDialectId,
   NeuronPreferences,
   Note,
 } from '../types/neuron';
+import type { NoteRevisionMap } from './history';
 import {
   isValidLineSpacing,
   isValidPixelCanvasSize,
@@ -13,6 +15,8 @@ import {
   isValidTextWidth,
   isValidUiSize,
 } from '../data/sizing';
+import { FONT_OPTIONS, PALETTES } from '../data/palettes';
+import { isValidPageDesign, isValidPageDesignSize } from './pageDesign';
 import {
   createNote,
   getActiveNotes,
@@ -26,6 +30,10 @@ const STORAGE_CUSTOM_PALETTES_KEY = 'neuron.customPalettes.v1';
 const STORAGE_CUSTOM_FONTS_KEY = 'neuron.customFonts.v1';
 const STORAGE_CUSTOM_DICT_KEY = 'neuron.customDictionary.v1';
 const STORAGE_CUSTOM_EMOJI_VENDORS_KEY = 'neuron.customEmojiVendors.v1';
+const STORAGE_NOTE_REVISIONS_KEY = 'neuron.noteRevisions.v1';
+const STORAGE_ONBOARDING_DONE_KEY = 'neuron.onboardingDone.v1';
+
+const REMOVED_EMOJI_VENDORS = new Set(['facebook', 'joypixels', 'openmoji']);
 
 const LEGACY_TEMPLATE_CONTENTS = new Set([
   'the quick\nbrown fox\njumps over the\nlazy dog',
@@ -43,22 +51,36 @@ export const DEFAULT_PREFERENCES: NeuronPreferences = {
   lineSpacing: 'default',
   textWidth: 'default',
   scrollbarStyle: 'thin',
+  pageDesign: 'none',
+  pageDesignSize: 'medium',
+  timeFormat: '12h',
   showBrandWord: true,
   showSearchButton: true,
   showLockButton: true,
+  showHistoryButton: true,
+  showReaderButton: true,
+  showNoteIntro: true,
+  readerMode: false,
   boxShortcutEnabled: true,
   pixelShortcutEnabled: true,
+  latexEnabled: true,
   pixelCanvasSize: 32,
   autocorrectEnabled: true,
   dyslexicMode: false,
   spellcheckEnabled: true,
-  emojiVendor: 'native',
+  harperGrammarEnabled: true,
+  harperDialect: 'american',
+  harperLintConfig: {},
+  emojiVendor: 'noto-emoji',
   uiEmojisEnabled: false,
+  userName: '',
   insights: {
     wordCount: true,
     characterCount: false,
     readingCount: false,
     readingTime: false,
+    date: false,
+    dateTime: true,
   },
 };
 
@@ -112,10 +134,25 @@ export function loadInitialWorkspace(): {
   try {
     const rawPrefs = localStorage.getItem(STORAGE_PREFS_KEY);
     if (rawPrefs) {
-      const parsed = JSON.parse(rawPrefs) as Partial<NeuronPreferences>;
+      const parsed = JSON.parse(rawPrefs) as Partial<NeuronPreferences> & {
+        latexShortcutEnabled?: boolean;
+      };
+      const validDialects = new Set<HarperDialectId>([
+        'american',
+        'british',
+        'canadian',
+        'australian',
+        'indian',
+      ]);
+      const parsedLintConfig: Record<string, boolean> = {};
+      if (parsed.harperLintConfig && typeof parsed.harperLintConfig === 'object') {
+        for (const [k, v] of Object.entries(parsed.harperLintConfig)) {
+          if (typeof v === 'boolean') parsedLintConfig[k] = v;
+        }
+      }
       preferences = {
         font:
-          parsed.font && parsed.font !== 'code'
+          parsed.font && parsed.font !== 'code' && parsed.font !== 'plex-serif'
             ? parsed.font
             : DEFAULT_PREFERENCES.font,
         sound:
@@ -147,6 +184,16 @@ export function loadInitialWorkspace(): {
         scrollbarStyle: isValidScrollbarStyle(parsed.scrollbarStyle)
           ? parsed.scrollbarStyle
           : DEFAULT_PREFERENCES.scrollbarStyle,
+        pageDesign: isValidPageDesign(parsed.pageDesign)
+          ? parsed.pageDesign
+          : DEFAULT_PREFERENCES.pageDesign,
+        pageDesignSize: isValidPageDesignSize(parsed.pageDesignSize)
+          ? parsed.pageDesignSize
+          : DEFAULT_PREFERENCES.pageDesignSize,
+        timeFormat:
+          parsed.timeFormat === '24h' || parsed.timeFormat === '12h'
+            ? parsed.timeFormat
+            : DEFAULT_PREFERENCES.timeFormat,
         showBrandWord:
           typeof parsed.showBrandWord === 'boolean'
             ? parsed.showBrandWord
@@ -159,6 +206,22 @@ export function loadInitialWorkspace(): {
           typeof parsed.showLockButton === 'boolean'
             ? parsed.showLockButton
             : DEFAULT_PREFERENCES.showLockButton,
+        showHistoryButton:
+          typeof parsed.showHistoryButton === 'boolean'
+            ? parsed.showHistoryButton
+            : DEFAULT_PREFERENCES.showHistoryButton,
+        showReaderButton:
+          typeof parsed.showReaderButton === 'boolean'
+            ? parsed.showReaderButton
+            : DEFAULT_PREFERENCES.showReaderButton,
+        showNoteIntro:
+          typeof parsed.showNoteIntro === 'boolean'
+            ? parsed.showNoteIntro
+            : DEFAULT_PREFERENCES.showNoteIntro,
+        readerMode:
+          typeof parsed.readerMode === 'boolean'
+            ? parsed.readerMode
+            : DEFAULT_PREFERENCES.readerMode,
         boxShortcutEnabled:
           typeof parsed.boxShortcutEnabled === 'boolean'
             ? parsed.boxShortcutEnabled
@@ -167,6 +230,12 @@ export function loadInitialWorkspace(): {
           typeof parsed.pixelShortcutEnabled === 'boolean'
             ? parsed.pixelShortcutEnabled
             : DEFAULT_PREFERENCES.pixelShortcutEnabled,
+        latexEnabled:
+          typeof parsed.latexEnabled === 'boolean'
+            ? parsed.latexEnabled
+            : typeof parsed.latexShortcutEnabled === 'boolean'
+              ? parsed.latexShortcutEnabled
+              : DEFAULT_PREFERENCES.latexEnabled,
         pixelCanvasSize: isValidPixelCanvasSize(parsed.pixelCanvasSize)
           ? parsed.pixelCanvasSize
           : DEFAULT_PREFERENCES.pixelCanvasSize,
@@ -182,11 +251,27 @@ export function loadInitialWorkspace(): {
           typeof parsed.spellcheckEnabled === 'boolean'
             ? parsed.spellcheckEnabled
             : DEFAULT_PREFERENCES.spellcheckEnabled,
-        emojiVendor: parsed.emojiVendor ?? DEFAULT_PREFERENCES.emojiVendor,
+        harperGrammarEnabled:
+          typeof parsed.harperGrammarEnabled === 'boolean'
+            ? parsed.harperGrammarEnabled
+            : DEFAULT_PREFERENCES.harperGrammarEnabled,
+        harperDialect:
+          parsed.harperDialect && validDialects.has(parsed.harperDialect)
+            ? parsed.harperDialect
+            : DEFAULT_PREFERENCES.harperDialect,
+        harperLintConfig: parsedLintConfig,
+        emojiVendor:
+          parsed.emojiVendor && !REMOVED_EMOJI_VENDORS.has(parsed.emojiVendor)
+            ? parsed.emojiVendor
+            : DEFAULT_PREFERENCES.emojiVendor,
         uiEmojisEnabled:
           typeof parsed.uiEmojisEnabled === 'boolean'
             ? parsed.uiEmojisEnabled
             : DEFAULT_PREFERENCES.uiEmojisEnabled,
+        userName:
+          typeof parsed.userName === 'string'
+            ? parsed.userName.slice(0, 64)
+            : DEFAULT_PREFERENCES.userName,
         insights: {
           wordCount:
             typeof parsed.insights?.wordCount === 'boolean'
@@ -204,6 +289,14 @@ export function loadInitialWorkspace(): {
             typeof parsed.insights?.readingTime === 'boolean'
               ? parsed.insights.readingTime
               : DEFAULT_PREFERENCES.insights.readingTime,
+          date:
+            typeof parsed.insights?.date === 'boolean'
+              ? parsed.insights.date
+              : DEFAULT_PREFERENCES.insights.date,
+          dateTime:
+            typeof parsed.insights?.dateTime === 'boolean'
+              ? parsed.insights.dateTime
+              : DEFAULT_PREFERENCES.insights.dateTime,
         },
       };
     }
@@ -212,12 +305,24 @@ export function loadInitialWorkspace(): {
   }
 
   let customPalettes: ColorPalette[] = [];
+  const builtInPaletteByName = new Map(
+    PALETTES.map((p) => [p.name.toLowerCase(), p.id]),
+  );
   try {
     const rawCustom = localStorage.getItem(STORAGE_CUSTOM_PALETTES_KEY);
     if (rawCustom) {
       const parsed = JSON.parse(rawCustom) as ColorPalette[];
       if (Array.isArray(parsed)) {
-        customPalettes = parsed;
+        customPalettes = parsed.filter((p) => {
+          const builtInId = builtInPaletteByName.get(p.name.toLowerCase());
+          if (builtInId) {
+            if (preferences.palette === p.id) {
+              preferences.palette = builtInId;
+            }
+            return false;
+          }
+          return true;
+        });
       }
     }
   } catch {
@@ -225,12 +330,24 @@ export function loadInitialWorkspace(): {
   }
 
   let customFonts: FontOption[] = [];
+  const builtInFontByFamily = new Map(
+    FONT_OPTIONS.map((f) => [f.familyLabel.toLowerCase(), f.id]),
+  );
   try {
     const rawFonts = localStorage.getItem(STORAGE_CUSTOM_FONTS_KEY);
     if (rawFonts) {
       const parsed = JSON.parse(rawFonts) as FontOption[];
       if (Array.isArray(parsed)) {
-        customFonts = parsed;
+        customFonts = parsed.filter((f) => {
+          const builtInId = builtInFontByFamily.get(f.familyLabel.toLowerCase());
+          if (builtInId) {
+            if (preferences.font === f.id) {
+              preferences.font = builtInId;
+            }
+            return false;
+          }
+          return true;
+        });
       }
     }
   } catch {
@@ -374,4 +491,70 @@ export function saveCustomEmojiVendors(vendors: EmojiVendorOption[]): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function loadNoteRevisions(): NoteRevisionMap {
+  try {
+    const raw = localStorage.getItem(STORAGE_NOTE_REVISIONS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as NoteRevisionMap;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const clean: NoteRevisionMap = {};
+    for (const [noteId, list] of Object.entries(parsed)) {
+      if (!Array.isArray(list)) continue;
+      clean[noteId] = list.filter(
+        (entry) =>
+          entry &&
+          typeof entry.id === 'string' &&
+          typeof entry.content === 'string' &&
+          typeof entry.timestamp === 'number',
+      );
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function saveNoteRevisions(revisions: NoteRevisionMap): void {
+  try {
+    localStorage.setItem(STORAGE_NOTE_REVISIONS_KEY, JSON.stringify(revisions));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadOnboardingCompleted(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_ONBOARDING_DONE_KEY) === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function saveOnboardingCompleted(done: boolean): void {
+  try {
+    if (done) {
+      localStorage.setItem(STORAGE_ONBOARDING_DONE_KEY, '1');
+    } else {
+      localStorage.removeItem(STORAGE_ONBOARDING_DONE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function shouldShowInitialOnboarding(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1' || params.get('blank') === '1') {
+      return false;
+    }
+  } catch {
+    // Ignore URL errors
+  }
+  return !loadOnboardingCompleted();
 }

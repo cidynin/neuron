@@ -225,3 +225,50 @@ test('parseInlineMarkdown composes nested formatting such as color + underline a
   assert.equal(leafB.underline, true);
 });
 
+import {
+  applyAlignmentToRawLine,
+  parseLineAlignment,
+  splitParsedLineParts,
+  stripLineAlignmentSuffix,
+  toggleRawLinePrefix,
+} from './obsidianMarkdown';
+
+test('line alignment comments parse, strip, and preserve across heading, task, and ordered renumbering', () => {
+  const centeredHeading = applyAlignmentToRawLine('## Section Title', 'center');
+  assert.equal(centeredHeading, '## Section Title <!-- align:center -->');
+  assert.equal(parseLineAlignment(centeredHeading), 'center');
+  assert.equal(stripLineAlignmentSuffix(centeredHeading), '## Section Title');
+
+  const parsed = parseMarkdownLines(centeredHeading);
+  assert.equal(parsed[0].kind, 'heading');
+  assert.equal(parsed[0].align, 'center');
+  assert.deepEqual(splitParsedLineParts(parsed[0]), {
+    prefix: '## ',
+    bodyMd: 'Section Title',
+    suffix: ' <!-- align:center -->',
+  });
+
+  // Heading/list transforms preserve alignment suffix
+  assert.equal(
+    applyHeadingToRawLine(centeredHeading, 1),
+    '# Section Title <!-- align:center -->',
+  );
+  assert.equal(
+    toggleRawLinePrefix('[] task item <!-- align:right -->', 'quote'),
+    '> task item <!-- align:right -->',
+  );
+  assert.equal(
+    renumberOrderedLists('1. one\n4. two <!-- align:justify -->'),
+    '1. one\n2. two <!-- align:justify -->',
+  );
+
+  // Returning to 'left' strips alignment suffix cleanly
+  assert.equal(applyAlignmentToRawLine(centeredHeading, 'left'), '## Section Title');
+
+  // {font:...} inline token parses cleanly
+  const fontToks = parseInlineMarkdown('{font:fraunces}**fancy**{/font}');
+  const fancy = fontToks.find((t) => t.text === 'fancy');
+  assert.equal(fancy?.font, 'fraunces');
+  assert.equal(fancy?.bold, true);
+});
+

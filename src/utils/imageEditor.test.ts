@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeThumbDropIndex,
+  getDragPreviewOffsetX,
+  getDragPreviewSlotNumber,
   pushImageStroke,
   redoImageStroke,
   undoImageStroke,
@@ -42,3 +45,31 @@ test('image stroke undo/redo stack preserves history across push, undo, and redo
   assert.deepEqual(state.strokes.map((s) => s.id), ['s1', 's3']);
   assert.equal(state.redoStrokes.length, 0);
 });
+
+test('drag preview offsets and slot numbers shift neighbors smoothly without gaps', () => {
+  // Dragging index 0 -> 2 across 3 items with stride 64
+  assert.equal(getDragPreviewOffsetX(0, 0, 2, 64), 0);
+  assert.equal(getDragPreviewOffsetX(1, 0, 2, 64), -64);
+  assert.equal(getDragPreviewOffsetX(2, 0, 2, 64), -64);
+  assert.deepEqual(
+    [0, 1, 2].map((i) => getDragPreviewSlotNumber(i, 0, 2)),
+    [3, 1, 2],
+  );
+
+  // Dragging index 2 -> 0 across 3 items with stride 64
+  assert.equal(getDragPreviewOffsetX(0, 2, 0, 64), 64);
+  assert.equal(getDragPreviewOffsetX(1, 2, 0, 64), 64);
+  assert.equal(getDragPreviewOffsetX(2, 2, 0, 64), 0);
+  assert.deepEqual(
+    [0, 1, 2].map((i) => getDragPreviewSlotNumber(i, 2, 0)),
+    [2, 3, 1],
+  );
+});
+
+test('computeThumbDropIndex selects nearest slot midpoint', () => {
+  const mids = [40, 104, 168];
+  assert.equal(computeThumbDropIndex(10, mids), 0);
+  assert.equal(computeThumbDropIndex(95, mids), 1);
+  assert.equal(computeThumbDropIndex(150, mids), 2);
+});
+

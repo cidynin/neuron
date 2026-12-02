@@ -13,6 +13,7 @@ interface PixelCanvasBlockProps {
   blockId: string;
   data: PixelCanvasData;
   palette: ColorPalette;
+  readOnly?: boolean;
   onChangeData: (nextData: PixelCanvasData) => void;
   onDeleteBlock: () => void;
 }
@@ -35,6 +36,7 @@ export function PixelCanvasBlock({
   blockId,
   data,
   palette,
+  readOnly = false,
   onChangeData,
   onDeleteBlock,
 }: PixelCanvasBlockProps) {
@@ -252,11 +254,13 @@ export function PixelCanvasBlock({
       className="my-4 inline-flex w-full max-w-[440px] flex-col gap-2.5 rounded-xl border p-3 select-none"
       style={{
         backgroundColor: 'var(--neuron-surface)',
-        borderColor: 'var(--neuron-border)',
+        borderColor: 'var(--neuron-block-outer-border)',
+        boxShadow: 'var(--neuron-block-shadow)',
       }}
     >
       {/* Toolbar: strictly Pen, Eraser, Paint Bucket (no shape tools) + Undo/Redo/Clear + Delete */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {!readOnly && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1" role="group" aria-label="Canvas tools">
           <button
             type="button"
@@ -355,6 +359,7 @@ export function PixelCanvasBlock({
           </button>
         </div>
       </div>
+      )}
 
       {/* Canvas Surface */}
       <div
@@ -373,16 +378,17 @@ export function PixelCanvasBlock({
           width={data.size}
           height={data.size}
           data-testid={`pixel-canvas-${blockId}`}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={finishStroke}
-          onPointerCancel={finishStroke}
-          className="h-full w-full cursor-crosshair touch-none"
+          onPointerDown={readOnly ? undefined : handlePointerDown}
+          onPointerMove={readOnly ? undefined : handlePointerMove}
+          onPointerUp={readOnly ? undefined : finishStroke}
+          onPointerCancel={readOnly ? undefined : finishStroke}
+          className={`h-full w-full ${readOnly ? 'cursor-default' : 'cursor-crosshair touch-none'}`}
           style={{ imageRendering: 'pixelated' }}
         />
       </div>
 
       {/* Palette color swatches + canvas size metadata */}
+      {!readOnly && (
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Palette colors">
           {swatches.map((hex) => {
@@ -415,6 +421,7 @@ export function PixelCanvasBlock({
           {data.size}×{data.size} · saved
         </span>
       </div>
+      )}
     </div>
   );
 }

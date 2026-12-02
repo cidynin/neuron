@@ -94,5 +94,20 @@ test('getAutocorrectReplacement fixes obvious typos cleanly while respecting cas
   // Acronyms & camelCase untouched
   assert.equal(getAutocorrectReplacement('NASA'), null);
   assert.equal(getAutocorrectReplacement('myVarName'), null);
+  // Standalone lowercase `i` and lowercase i-contractions are fixed safely
+  assert.equal(getAutocorrectReplacement('i'), 'I');
+  assert.equal(getAutocorrectReplacement("i'm"), "I'm");
+  assert.equal(getAutocorrectReplacement("i've"), "I've");
+  assert.equal(getAutocorrectReplacement('writting'), 'writing');
+  assert.equal(getAutocorrectReplacement('realy'), 'really');
+  assert.equal(getAutocorrectReplacement('anywere'), 'anywhere');
+  assert.equal(getAutocorrectReplacement('pallete'), 'palette');
+  assert.equal(getAutocorrectReplacement('tomorow'), 'tomorrow');
+  assert.equal(getAutocorrectReplacement('dissapeared'), 'disappeared');
+  assert.equal(getAutocorrectReplacement('anoying'), 'annoying');
+  assert.equal(getAutocorrectReplacement('actualy'), 'actually');
+  // Valid British/Australian/Canadian/Indian spellings are never overwritten by autocorrect
+  assert.equal(getAutocorrectReplacement('colour'), null);
+  assert.equal(getAutocorrectReplacement('organise'), null);
 });
 

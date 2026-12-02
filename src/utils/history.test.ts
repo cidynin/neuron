@@ -76,3 +76,78 @@ test('coalesces rapid typing within window while isolating discrete changes', ()
   stack = pushNoteHistory(stack, 'abcd', '**abcd**', { now: 2210, discrete: true });
   assert.equal(stack.past.length, 3);
 });
+
+import {
+  formatRevisionTimestamp,
+  recordNoteRevision,
+  restoreNoteRevision,
+} from './history';
+
+test('recordNoteRevision and restoreNoteRevision switch edits without losing any state', () => {
+  let revs = recordNoteRevision(
+    undefined,
+    { content: 'first edit', title: 'Draft' },
+    {
+      now: 10_000,
+      coalesceKey: 'type',
+      initialSnapshot: { content: 'initial note', title: 'Draft', timestamp: 9_000 },
+    },
+  );
+  // Preserves initial snapshot + first edit
+  assert.equal(revs.length, 2);
+  assert.equal(revs[0].content, 'initial note');
+  assert.equal(revs[1].content, 'first edit');
+
+  // Edit after coalesce window adds a third revision
+  revs = recordNoteRevision(
+    revs,
+    { content: 'second edit ![pic](neuron-img://img-xyz)', title: 'Draft' },
+    { now: 15_000, discrete: true },
+  );
+  assert.equal(revs.length, 3);
+
+  // Switch back to first edit while unsaved current edit exists -> current edit is preserved!
+  const targetId = revs[0].id;
+  const switched = restoreNoteRevision(
+    revs,
+    { content: 'unsaved brand new work', title: 'Draft' },
+    targetId,
+    20_000,
+  );
+  assert.equal(switched.restored?.content, 'initial note');
+  assert.equal(switched.nextRevisions.length, 4);
+  assert.ok(switched.nextRevisions.some((r) => r.content === 'unsaved brand new work'));
+});
+
+test('formatRevisionTimestamp honors 12h and 24h formats', () => {
+  const ts = new Date(2026, 4, 15, 16, 7, 9).getTime();
+  const f12 = formatRevisionTimestamp(ts, { timeFormat: '12h', now: ts + 1000 });
+  const f24 = formatRevisionTimestamp(ts, { timeFormat: '24h', now: ts + 1000 });
+  assert.ok(f12.includes('4:07') && f12.includes('pm'));
+  assert.ok(f24.includes('16:07'));
+});
+
+test('recordNoteRevision and restoreNoteRevision preserve note description changes', () => {
+  let revs = recordNoteRevision(
+    undefined,
+    { content: 'body', title: 'T', description: 'new summary' },
+    {
+      now: 20_000,
+      discrete: true,
+      initialSnapshot: { content: 'body', title: 'T', description: 'old summary', timestamp: 19_000 },
+    },
+  );
+  assert.equal(revs.length, 2);
+  assert.equal(revs[0].description, 'old summary');
+  assert.equal(revs[1].description, 'new summary');
+
+  const restored = restoreNoteRevision(
+    revs,
+    { content: 'body', title: 'T', description: 'latest edit' },
+    revs[0].id,
+    25_000,
+  );
+  assert.equal(restored.restored?.description, 'old summary');
+  assert.ok(restored.nextRevisions.some((r) => r.description === 'latest edit'));
+});
+

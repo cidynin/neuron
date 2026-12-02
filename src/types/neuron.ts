@@ -1,4 +1,20 @@
-export type BuiltInFontId = 'sans' | 'g-code' | 'plex-serif' | 'serif';
+export type BuiltInFontId =
+  | 'sans'
+  | 'g-code'
+  | 'serif'
+  | 'gaegu'
+  | 'varela-round'
+  | 'montserrat'
+  | 'crimson-pro'
+  | 'fraunces'
+  | 'space-grotesk'
+  | 'barlow'
+  | 'sora'
+  | 'instrument-sans'
+  | 'fredoka'
+  | 'instrument-serif'
+  | 'dm-serif-display'
+  | 'averia-serif-libre';
 
 export type FontId = BuiltInFontId | (string & {});
 
@@ -32,15 +48,28 @@ export type BuiltInPaletteId =
   | 'coral-tide'
   | 'mauve-ash'
   | 'violet-cyan'
-  | 'olive-phosphor';
+  | 'olive-phosphor'
+  | 'ys-neutral-green'
+  | 'inabakumori-3'
+  | 'tyndustre-220422-01'
+  | 'razz-candy'
+  | 'simple-mushroom'
+  | 'strawberry-sundae'
+  | 'plaid'
+  | 'taliwan';
 
 export type PaletteId = BuiltInPaletteId | (string & {});
 
 export type AppView = 'editor' | 'menu' | 'library';
 
+export type TextAlignMode = 'left' | 'center' | 'right' | 'justify';
+
 export interface Note {
   id: string;
   title?: string;
+  description?: string;
+  icon?: string;
+  tags?: string[];
   content: string;
   createdAt: number;
   updatedAt: number;
@@ -92,9 +121,6 @@ export type BuiltInEmojiVendorId =
   | 'samsung'
   | 'whatsapp'
   | 'twitter'
-  | 'facebook'
-  | 'joypixels'
-  | 'openmoji'
   | 'blobmoji';
 
 export type EmojiVendorId = BuiltInEmojiVendorId | (string & {});
@@ -116,19 +142,42 @@ export type TextSize = 'very-small' | 'small' | 'medium' | 'large' | 'max';
 
 export type LineSpacing = 'compact' | 'default' | 'relaxed';
 
-export type TextWidth = 'narrow' | 'default' | 'wide';
+export type TextWidth = 'default' | 'wide';
 
 export type ScrollbarStyle = 'thin' | 'default' | 'hide';
+
+export type PageDesignPattern =
+  | 'none'
+  | 'cross'
+  | 'polka'
+  | 'checkered'
+  | 'grain'
+  | 'terrazzo'
+  | 'honeycomb'
+  | 'topographic';
+
+export type PageDesignSize = 'small' | 'medium' | 'large';
 
 export type PixelCanvasSize = 16 | 32 | 64;
 
 export type SoundVolume = 'low' | 'default' | 'loud';
+
+export type HarperDialectId =
+  | 'american'
+  | 'british'
+  | 'canadian'
+  | 'australian'
+  | 'indian';
+
+export type TimeFormat = '12h' | '24h';
 
 export interface DocumentInsightsPrefs {
   wordCount: boolean;
   characterCount: boolean;
   readingCount: boolean;
   readingTime: boolean;
+  date: boolean;
+  dateTime: boolean;
 }
 
 export interface NeuronPreferences {
@@ -141,16 +190,28 @@ export interface NeuronPreferences {
   lineSpacing: LineSpacing;
   textWidth: TextWidth;
   scrollbarStyle: ScrollbarStyle;
+  pageDesign: PageDesignPattern;
+  pageDesignSize: PageDesignSize;
+  timeFormat: TimeFormat;
   showBrandWord: boolean;
   showSearchButton: boolean;
   showLockButton: boolean;
+  showHistoryButton: boolean;
+  showReaderButton: boolean;
+  showNoteIntro: boolean;
+  readerMode: boolean;
   boxShortcutEnabled: boolean;
   pixelShortcutEnabled: boolean;
+  latexEnabled: boolean;
   pixelCanvasSize: PixelCanvasSize;
   autocorrectEnabled: boolean;
   dyslexicMode: boolean;
   spellcheckEnabled: boolean;
+  harperGrammarEnabled: boolean;
+  harperDialect: HarperDialectId;
+  harperLintConfig: Record<string, boolean>;
   emojiVendor: EmojiVendorId;
   uiEmojisEnabled: boolean;
+  userName: string;
   insights: DocumentInsightsPrefs;
 }

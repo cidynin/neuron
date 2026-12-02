@@ -45,31 +45,44 @@ export function NeuronStar({ isOpen = false, size = 38, className = '' }: Neuron
 interface JewelCrestProps {
   isTyping: boolean;
   isFocused: boolean;
+  widthPx?: number;
+  pulseNonce?: number;
 }
 
-export function JewelCrest({ isTyping, isFocused }: JewelCrestProps) {
+export function JewelCrest({
+  isTyping,
+  isFocused,
+  widthPx = 2.5,
+  pulseNonce = 0,
+}: JewelCrestProps) {
+  const safeWidth = Math.max(1.5, Math.min(4.5, widthPx));
+  const glowSpread = Math.max(4, Math.round(safeWidth * 3.2));
+  const glowAlpha = isTyping ? '52%' : '26%';
+
   return (
-    <svg
-      width="3"
-      height="44"
-      viewBox="0 0 4 48"
-      fill="none"
+    <span
       aria-hidden="true"
-      className={`pointer-events-none block select-none ${
-        isTyping
-          ? 'neuron-jewel-typing'
-          : isFocused
-            ? 'neuron-jewel-steady'
-            : 'opacity-0'
+      className={`pointer-events-none block h-full w-full select-none rounded-full ${
+        !isFocused
+          ? 'opacity-0'
+          : isTyping
+            ? 'neuron-jewel-typing'
+            : 'neuron-jewel-steady'
       }`}
       style={{
-        height: '100%',
-        width: '2.5px',
-        color: 'var(--neuron-jewel)',
+        width: `${safeWidth}px`,
+        background:
+          'linear-gradient(180deg, color-mix(in srgb, var(--neuron-jewel) 78%, #ffffff 22%) 0%, var(--neuron-jewel) 48%, color-mix(in srgb, var(--neuron-jewel) 82%, #000000 18%) 100%)',
+        boxShadow: isFocused
+          ? `0 0 ${glowSpread}px color-mix(in srgb, var(--neuron-jewel) ${glowAlpha}, transparent)`
+          : 'none',
+        animationName:
+          isFocused && isTyping && pulseNonce > 0
+            ? pulseNonce % 2 === 0
+              ? 'jewel-keystroke-a'
+              : 'jewel-keystroke-b'
+            : undefined,
       }}
-    >
-      {/* Crisp vertical bar typing crest */}
-      <rect x="0.5" y="0" width="3" height="48" rx="1" fill="currentColor" />
-    </svg>
+    />
   );
 }

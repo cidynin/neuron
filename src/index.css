@@ -13,6 +13,20 @@
   --neuron-font: 'Google Sans Flex', system-ui, -apple-system, sans-serif;
   --neuron-editor-size: clamp(26px, 3.1vw, 42.4px);
   --neuron-line-height: 1.34;
+  --neuron-block-bg: color-mix(in srgb, var(--neuron-surface) 92%, var(--neuron-bg) 8%);
+  --neuron-block-header-bg: color-mix(in srgb, var(--neuron-surface) 98%, var(--neuron-bg) 2%);
+  --neuron-block-row-alt: color-mix(in srgb, var(--neuron-surface) 84%, var(--neuron-bg) 16%);
+  --neuron-block-cell-focus: color-mix(
+    in srgb,
+    var(--neuron-accent) 13%,
+    color-mix(in srgb, var(--neuron-surface) 88%, var(--neuron-bg) 12%)
+  );
+  --neuron-block-divider: color-mix(in srgb, var(--neuron-border) 58%, var(--neuron-surface) 42%);
+  --neuron-block-outer-border: color-mix(in srgb, var(--neuron-border) 88%, var(--neuron-muted) 12%);
+  --neuron-block-control-bg: color-mix(in srgb, var(--neuron-surface) 92%, var(--neuron-bg) 8%);
+  --neuron-block-shadow:
+    0 10px 28px -12px rgba(0, 0, 0, 0.52),
+    0 2px 6px -2px rgba(0, 0, 0, 0.28);
 }
 
 html,
@@ -35,61 +49,101 @@ body {
   color: var(--neuron-text);
 }
 
-@keyframes jewel-typing-pop {
+input,
+textarea,
+button,
+select {
+  font-family: inherit;
+}
+
+[contenteditable][data-placeholder]:empty::before {
+  content: attr(data-placeholder);
+  color: var(--neuron-muted);
+  opacity: 0.34;
+  pointer-events: none;
+}
+
+@keyframes jewel-keystroke-a {
   0% {
-    transform: scaleY(1) scaleX(1);
-  }
-  50% {
-    transform: scaleY(1.06) scaleX(1.1);
+    transform: scaleY(1.1);
+    filter: brightness(1.18);
   }
   100% {
-    transform: scaleY(1) scaleX(1);
+    transform: scaleY(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes jewel-keystroke-b {
+  0% {
+    transform: scaleY(1.1);
+    filter: brightness(1.18);
+  }
+  100% {
+    transform: scaleY(1);
+    filter: brightness(1);
   }
 }
 
 @keyframes jewel-idle-blink {
   0%,
-  44% {
+  36% {
     opacity: 1;
+    transform: scaleY(1);
   }
-  56%,
-  88% {
-    opacity: 0.14;
+  54%,
+  78% {
+    opacity: 0.2;
+    transform: scaleY(0.95);
   }
   100% {
     opacity: 1;
+    transform: scaleY(1);
   }
 }
 
 .neuron-jewel-steady {
   opacity: 1;
-  transform: scaleY(1) scaleX(1);
-  animation: jewel-idle-blink 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  transition: opacity 120ms ease-out, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform: scaleY(1);
+  transform-origin: center;
+  animation: jewel-idle-blink 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transition:
+    opacity 140ms ease-out,
+    box-shadow 180ms ease-out,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .neuron-jewel-typing {
   opacity: 1;
-  transform: scaleY(1.05) scaleX(1.08);
-  animation: none;
+  transform: scaleY(1);
+  transform-origin: center;
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
   transition:
-    opacity 80ms ease-out,
-    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 70ms ease-out,
+    box-shadow 120ms ease-out;
 }
 
 .neuron-crest-glide {
   transition:
-    transform 34ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 58ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 130ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 130ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 100ms ease-out;
   will-change: transform, opacity;
 }
 
 .neuron-crest-glide[data-typing="true"] {
   transition:
-    transform 14ms linear,
-    height 80ms ease-out,
+    transform 24ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 90ms ease-out,
+    width 90ms ease-out,
     opacity 60ms ease-out;
+}
+
+[data-jewel-caret="active"] {
+  caret-color: transparent !important;
 }
 
 .neuron-btn-pop {
@@ -117,8 +171,10 @@ body {
   .neuron-crest-glide {
     transition: none;
   }
-  .neuron-jewel-steady {
+  .neuron-jewel-steady,
+  .neuron-jewel-typing {
     animation: none;
+    transition: none;
   }
   .neuron-btn-pop:hover:not(:disabled),
   .neuron-btn-pop:active:not(:disabled) {
@@ -211,6 +267,20 @@ body {
   display: none;
 }
 
+/* Dedicated horizontal scroll container for table boxes (paired with unified custom scrollbar thumb in TableBoxBlock) */
+:root .neuron-box-scroll {
+  overflow-x: auto;
+  overflow-y: visible;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+:root .neuron-box-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 .neuron-bold {
   font-weight: 700;
 }
@@ -231,11 +301,6 @@ body {
   box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--neuron-accent) 58%, transparent);
   border-radius: 3px;
   color: inherit;
-}
-
-::highlight(neuron-spell) {
-  text-decoration: wavy underline var(--neuron-accent) 1.5px;
-  text-underline-offset: 0.16em;
 }
 
 ::highlight(neuron-sel) {
@@ -260,3 +325,184 @@ body {
   letter-spacing: 0.04em;
   word-spacing: 0.14em;
 }
+
+.neuron-tag {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.08em;
+  padding: 0.02em 0.34em 0.04em;
+  margin: 0 0.06em;
+  border-radius: 0.28em;
+  font-size: 0.88em;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.24;
+  cursor: pointer;
+  user-select: none;
+  vertical-align: baseline;
+  color: color-mix(in srgb, var(--neuron-text) 80%, var(--neuron-accent) 20%);
+  background-color: color-mix(
+    in srgb,
+    var(--neuron-accent) 11%,
+    color-mix(in srgb, var(--neuron-surface) 44%, transparent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neuron-accent) 18%, transparent);
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease,
+    color 140ms ease;
+}
+
+.neuron-tag:hover {
+  color: var(--neuron-text);
+  background-color: color-mix(
+    in srgb,
+    var(--neuron-accent) 19%,
+    color-mix(in srgb, var(--neuron-surface) 52%, transparent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neuron-accent) 38%, transparent);
+}
+
+.neuron-tag-hash {
+  color: var(--neuron-accent);
+  opacity: 0.72;
+  font-weight: 600;
+}
+
+.neuron-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 6px;
+  color: color-mix(in srgb, var(--neuron-text) 84%, var(--neuron-accent) 16%);
+  background-color: color-mix(
+    in srgb,
+    var(--neuron-accent) 10%,
+    color-mix(in srgb, var(--neuron-surface) 56%, transparent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neuron-border) 62%, var(--neuron-accent) 22%);
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease,
+    color 140ms ease;
+}
+
+.neuron-tag-chip:hover,
+.neuron-tag-chip[data-active='true'] {
+  color: var(--neuron-text);
+  background-color: color-mix(
+    in srgb,
+    var(--neuron-accent) 18%,
+    color-mix(in srgb, var(--neuron-surface) 54%, transparent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neuron-accent) 44%, transparent);
+}
+
+.neuron-tag-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.14rem;
+  border-radius: 5px;
+  padding: 0.125rem 0.42rem;
+  font-size: 11px;
+  line-height: 1.3;
+  font-weight: 500;
+  color: var(--neuron-muted);
+  background-color: color-mix(in srgb, var(--neuron-surface) 58%, transparent);
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease,
+    color 140ms ease;
+}
+
+.neuron-tag-meta:hover,
+.neuron-tag-meta[data-active='true'] {
+  color: var(--neuron-text);
+  background-color: color-mix(
+    in srgb,
+    var(--neuron-accent) 14%,
+    color-mix(in srgb, var(--neuron-surface) 60%, transparent)
+  );
+}
+
+.neuron-tag-meta[data-active='true'] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neuron-accent) 36%, transparent);
+}
+
+.neuron-tag-composer {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  border-radius: 6px;
+  padding: 0.125rem 0.5rem;
+  background-color: color-mix(in srgb, var(--neuron-surface) 64%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neuron-border) 74%, var(--neuron-accent) 26%);
+  transition:
+    background-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.neuron-tag-composer:focus-within {
+  background-color: color-mix(in srgb, var(--neuron-surface) 84%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neuron-accent) 40%, var(--neuron-border));
+}
+
+.neuron-link {
+  color: var(--neuron-accent);
+  text-decoration-line: underline;
+  text-decoration-style: solid;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 0.2em;
+  text-decoration-color: color-mix(in srgb, var(--neuron-accent) 70%, transparent);
+  background-color: color-mix(in srgb, var(--neuron-accent) 10%, transparent);
+  border-radius: 4px;
+  padding: 0.01em 0.22em;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    text-decoration-color 140ms ease,
+    color 140ms ease;
+}
+
+.neuron-link:hover {
+  background-color: color-mix(in srgb, var(--neuron-accent) 22%, transparent);
+  text-decoration-color: var(--neuron-accent);
+}
+
+.neuron-latex {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.02em 0.34em;
+  margin: 0 0.06em;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  user-select: none;
+  vertical-align: baseline;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.neuron-latex:hover {
+  background-color: color-mix(in srgb, var(--neuron-accent) 10%, var(--neuron-surface));
+  border-color: color-mix(in srgb, var(--neuron-accent) 36%, transparent);
+}
+
+.neuron-latex-display {
+  padding: 0.22em 0.56em;
+  background-color: color-mix(in srgb, var(--neuron-surface) 78%, transparent);
+  border-color: var(--neuron-border);
+}
+
+.neuron-latex .katex,
+.neuron-latex-preview .katex {
+  font-size: 0.96em;
+  color: inherit;
+}
+
+.neuron-latex .katex-display {
+  margin: 0.12em 0;
+}
+

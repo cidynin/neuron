@@ -1,10 +1,11 @@
+import type { TextAlignMode } from '../types/neuron';
 import {
   getLineVisibleSliceBounds,
   isCrossLineSelection,
   normalizeMultiLineSelection,
   type MultiLineSelection,
 } from './multiLineSelection';
-import type { ParsedLine } from './obsidianMarkdown';
+import { splitParsedLineParts, type ParsedLine } from './obsidianMarkdown';
 import type { DocumentBlock } from './tableBox';
 import {
   inlineMarkdownToRuns,
@@ -18,10 +19,14 @@ export interface SelectionFormattingState {
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  strike?: boolean;
   highlight: boolean;
   wikilink: boolean;
+  tag?: boolean;
   quote: boolean;
   activeColor?: string;
+  activeFont?: string;
+  textAlign?: TextAlignMode;
 }
 
 export type SelectionScopeInput =
@@ -81,16 +86,28 @@ function summarizeLinesAndRuns(
     participatingLines.length > 0 &&
     participatingLines.every((line) => line.kind === 'quote');
 
+  let textAlign: TextAlignMode | undefined;
+  if (participatingLines.length > 0) {
+    const firstAlign: TextAlignMode = participatingLines[0].align ?? 'left';
+    if (participatingLines.every((line) => (line.align ?? 'left') === firstAlign)) {
+      textAlign = firstAlign;
+    }
+  }
+
   if (targetRuns.length === 0) {
     return {
       headingLevel,
       bold: false,
       italic: false,
       underline: false,
+      strike: false,
       highlight: false,
       wikilink: false,
+      tag: false,
       quote,
       activeColor: undefined,
+      activeFont: undefined,
+      textAlign,
     };
   }
 
@@ -105,15 +122,30 @@ function summarizeLinesAndRuns(
       ? firstColor
       : undefined;
 
+  const firstFont = targetRuns[0].font;
+  const activeFont =
+    firstFont &&
+    targetRuns.every(
+      (run) =>
+        Boolean(run.font) &&
+        run.font!.toLowerCase() === firstFont.toLowerCase(),
+    )
+      ? firstFont
+      : undefined;
+
   return {
     headingLevel,
     bold: targetRuns.every((run) => Boolean(run.bold)),
     italic: targetRuns.every((run) => Boolean(run.italic)),
     underline: targetRuns.every((run) => Boolean(run.underline)),
+    strike: targetRuns.every((run) => Boolean(run.strike)),
     highlight: targetRuns.every((run) => Boolean(run.highlight)),
     wikilink: targetRuns.every((run) => Boolean(run.wikilink)),
+    tag: targetRuns.every((run) => Boolean(run.tag)),
     quote,
     activeColor,
+    activeFont,
+    textAlign,
   };
 }
 
@@ -133,7 +165,7 @@ export function getSelectionFormattingState(
         continue;
       }
       participatingLines.push(parsed);
-      const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
+      const { bodyMd } = splitParsedLineParts(parsed);
       const runs = inlineMarkdownToRuns(bodyMd);
       const plainLen = runsToPlainText(runs).length;
       if (plainLen > 0) {
@@ -150,7 +182,7 @@ export function getSelectionFormattingState(
       if (!parsed || parsed.kind === 'divider' || parsed.kind === 'codeblock') {
         continue;
       }
-      const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
+      const { bodyMd } = splitParsedLineParts(parsed);
       const runs = inlineMarkdownToRuns(bodyMd);
       const plainLen = runsToPlainText(runs).length;
       const bounds = getLineVisibleSliceBounds(i, plainLen, norm);
@@ -185,7 +217,7 @@ export function getSelectionFormattingState(
     return summarizeLinesAndRuns([], []);
   }
   participatingLines.push(parsed);
-  const bodyMd = parsed.raw.slice(parsed.bodyStart - parsed.start);
+  const { bodyMd } = splitParsedLineParts(parsed);
   const runs = inlineMarkdownToRuns(bodyMd);
   targetRuns.push(...extractSlicedRuns(runs, singleStart, singleEnd));
 

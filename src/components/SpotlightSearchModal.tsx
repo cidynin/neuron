@@ -10,10 +10,12 @@ import {
   searchNotesUniversal,
   sortNotes,
 } from '../utils/notes';
-import { EmojiText } from './EmojiGlyph';
+import { collectAllTagsWithCounts, getNoteTags, parseTagSearchQuery } from '../utils/tags';
+import { EmojiGlyph, EmojiText } from './EmojiGlyph';
 
 interface SpotlightSearchModalProps {
   isOpen: boolean;
+  initialQuery?: string;
   notes: Note[];
   activeNoteId: string;
   unlockedNoteIds: Set<string>;
@@ -71,6 +73,7 @@ function highlightMatch(
 
 export function SpotlightSearchModal({
   isOpen,
+  initialQuery,
   notes,
   activeNoteId,
   unlockedNoteIds,
@@ -88,11 +91,17 @@ export function SpotlightSearchModal({
       setSelectedIdx(0);
       return;
     }
+    setQuery(initialQuery ?? '');
+    setSelectedIdx(0);
     const id = window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
+      const inp = inputRef.current;
+      if (!inp) return;
+      inp.focus();
+      const len = inp.value.length;
+      inp.setSelectionRange(len, len);
     });
     return () => window.cancelAnimationFrame(id);
-  }, [isOpen]);
+  }, [initialQuery, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -107,6 +116,28 @@ export function SpotlightSearchModal({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [isOpen, onClose]);
 
+  const allTags = useMemo(
+    () => collectAllTagsWithCounts(notes, unlockedNoteIds),
+    [notes, unlockedNoteIds],
+  );
+
+  const tagFilterQuery = useMemo(() => parseTagSearchQuery(query), [query]);
+
+  const suggestedTags = useMemo(() => {
+    if (allTags.length === 0) return [];
+    if (tagFilterQuery !== null) {
+      if (!tagFilterQuery) return allTags.slice(0, 12);
+      return allTags
+        .filter((t) => t.normalized.includes(tagFilterQuery))
+        .slice(0, 12);
+    }
+    const q = query.trim().toLowerCase();
+    if (!q) {
+      return allTags.slice(0, 10);
+    }
+    return allTags.filter((t) => t.normalized.includes(q)).slice(0, 8);
+  }, [allTags, query, tagFilterQuery]);
+
   const items = useMemo(() => {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -118,8 +149,18 @@ export function SpotlightSearchModal({
           matchLines: [] as { lineNumber: number; text: string }[],
         }));
     }
+    if (trimmed === '#') {
+      const taggedIds = new Set(allTags.flatMap((t) => t.noteIds));
+      return sortNotes(getActiveNotes(notes))
+        .filter((n) => taggedIds.has(n.id))
+        .map((note) => ({
+          note,
+          matchCount: 1,
+          matchLines: [] as { lineNumber: number; text: string }[],
+        }));
+    }
     return searchNotesUniversal(notes, trimmed, false, unlockedNoteIds);
-  }, [notes, query, unlockedNoteIds]);
+  }, [allTags, notes, query, unlockedNoteIds]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -143,9 +184,13 @@ export function SpotlightSearchModal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.14 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-[14vh] backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[14vh] backdrop-blur-md"
+          style={{
+            backgroundColor:
+              'color-mix(in srgb, var(--neuron-bg) 68%, rgba(0, 0, 0, 0.32))',
+          }}
         >
           <motion.div
             initial={{ opacity: 0, y: -10, scale: 0.98 }}
@@ -175,6 +220,7 @@ export function SpotlightSearchModal({
                 type="text"
                 data-testid="spotlight-search-input"
                 aria-label="Search words across all notes"
+                spellCheck={false}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -193,7 +239,7 @@ export function SpotlightSearchModal({
                     handleSelectItem(selectedIdx);
                   }
                 }}
-                placeholder="search notes & jump..."
+                placeholder="search notes, #tags, & jump..."
                 className="min-w-0 flex-1 bg-transparent text-base text-[var(--neuron-text)] placeholder:opacity-50 focus:outline-none"
               />
               {query.length > 0 && (
@@ -221,6 +267,53 @@ export function SpotlightSearchModal({
               </button>
             </div>
 
+            {/* Clickable Tags Discovery Strip */}
+            {suggestedTags.length > 0 && (
+              <div
+                data-testid="spotlight-tags-bar"
+                className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2"
+                style={{ borderColor: 'var(--neuron-border)' }}
+              >
+                <span
+                  className="mr-0.5 text-[10px] font-medium tracking-wide uppercase"
+                  style={{ color: 'var(--neuron-muted)' }}
+                >
+                  tags
+                </span>
+                {suggestedTags.map((t) => {
+                  const isActiveTag =
+                    tagFilterQuery !== null && tagFilterQuery === t.normalized;
+                  return (
+                    <button
+                      key={t.normalized}
+                      type="button"
+                      data-active={isActiveTag ? 'true' : undefined}
+                      data-testid={`spotlight-tag-chip-${t.normalized}`}
+                      onClick={() => {
+                        setQuery(`#${t.tag}`);
+                        inputRef.current?.focus();
+                      }}
+                      className="neuron-tag-chip cursor-pointer px-2 py-0.5 text-xs font-medium"
+                    >
+                      <span className="inline-flex items-center gap-0.5">
+                        <span
+                          aria-hidden="true"
+                          className="font-semibold"
+                          style={{ color: 'var(--neuron-accent)', opacity: 0.72 }}
+                        >
+                          #
+                        </span>
+                        <span>{t.tag}</span>
+                      </span>
+                      <span className="text-[10px] tabular-nums opacity-55">
+                        {t.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Results */}
             <div className="max-h-[54vh] overflow-y-auto py-1.5">
               {items.length === 0 ? (
@@ -236,6 +329,7 @@ export function SpotlightSearchModal({
                     const { note, matchCount, matchLines } = item;
                     const locked = isNoteLocked(note) && !unlockedNoteIds.has(note.id);
                     const title = getNoteTitle(note.content, note.title);
+                    const noteTags = locked ? [] : getNoteTags(note);
                     const selected = idx === selectedIdx;
                     const isCurrent = note.id === activeNoteId;
 
@@ -264,6 +358,14 @@ export function SpotlightSearchModal({
                                   aria-hidden="true"
                                 />
                               )}
+                              {note.icon && (
+                                <span
+                                  data-testid={`spotlight-note-icon-${note.id}`}
+                                  className="inline-flex shrink-0 items-center text-sm leading-none"
+                                >
+                                  <EmojiGlyph emoji={note.icon} vendor={emojiVendor} />
+                                </span>
+                              )}
                               <span className="truncate">
                                 {highlightMatch(title, query, emojiVendor)}
                               </span>
@@ -286,6 +388,35 @@ export function SpotlightSearchModal({
                               {formatRelativeTime(note.updatedAt)}
                             </span>
                           </div>
+
+                          {!locked && noteTags.length > 0 && (
+                            <div
+                              data-testid={`spotlight-note-tags-${note.id}`}
+                              className="flex flex-wrap items-center gap-1.5 pt-0.5"
+                            >
+                              {noteTags.map((tag) => {
+                                const isMatch =
+                                  tagFilterQuery !== null &&
+                                  tag.toLowerCase().includes(tagFilterQuery);
+                                return (
+                                  <span
+                                    key={tag.toLowerCase()}
+                                    data-active={isMatch ? 'true' : undefined}
+                                    className="neuron-tag-meta"
+                                  >
+                                    <span
+                                      aria-hidden="true"
+                                      className="font-semibold"
+                                      style={{ color: 'var(--neuron-accent)', opacity: 0.7 }}
+                                    >
+                                      #
+                                    </span>
+                                    <span>{tag}</span>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
 
                           {!locked && matchLines.length > 0 && (
                             <div className="flex w-full flex-col gap-0.5">

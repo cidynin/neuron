@@ -1,4 +1,9 @@
+import { resolveFontCssFamily } from '../data/palettes';
 import { isEmojiGrapheme, splitTextWithEmojis } from './emojiVendor';
+import { renderLatexToHtml } from './latex';
+import { normalizeTagText } from './tags';
+
+export type FontCssResolver = (fontId: string) => string | undefined;
 
 export interface StyledRun {
   text: string;
@@ -9,7 +14,12 @@ export interface StyledRun {
   highlight?: boolean;
   code?: boolean;
   wikilink?: boolean;
+  link?: string;
+  tag?: boolean;
+  latex?: boolean;
+  latexDisplay?: boolean;
   color?: string;
+  font?: string;
 }
 
 export type EmojiRenderTarget =
@@ -27,8 +37,25 @@ export type InlineToggleProp =
   | 'bold'
   | 'italic'
   | 'underline'
+  | 'strike'
   | 'highlight'
+  | 'code'
   | 'wikilink';
+
+export type TypingStyle = Partial<
+  Pick<
+    StyledRun,
+    | 'bold'
+    | 'italic'
+    | 'underline'
+    | 'strike'
+    | 'highlight'
+    | 'code'
+    | 'wikilink'
+    | 'color'
+    | 'font'
+  >
+>;
 
 export interface DomNodeLike {
   nodeType: number;
@@ -40,6 +67,9 @@ export interface DomNodeLike {
 }
 
 function sameRunStyle(a: StyledRun, b: StyledRun): boolean {
+  if (a.tag || b.tag || a.latex || b.latex) {
+    return false;
+  }
   return (
     Boolean(a.bold) === Boolean(b.bold) &&
     Boolean(a.italic) === Boolean(b.italic) &&
@@ -48,7 +78,9 @@ function sameRunStyle(a: StyledRun, b: StyledRun): boolean {
     Boolean(a.highlight) === Boolean(b.highlight) &&
     Boolean(a.code) === Boolean(b.code) &&
     Boolean(a.wikilink) === Boolean(b.wikilink) &&
-    (a.color ?? '') === (b.color ?? '')
+    (a.link ?? '') === (b.link ?? '') &&
+    (a.color ?? '') === (b.color ?? '') &&
+    (a.font ?? '') === (b.font ?? '')
   );
 }
 
@@ -71,21 +103,88 @@ export function runsEqual(a: StyledRun[], b: StyledRun[]): boolean {
   const mb = mergeRuns(b);
   if (ma.length !== mb.length) return false;
   for (let i = 0; i < ma.length; i++) {
-    if (ma[i].text !== mb[i].text || !sameRunStyle(ma[i], mb[i])) {
+    if (ma[i].text !== mb[i].text) {
+      return false;
+    }
+    const ra = ma[i];
+    const rb = mb[i];
+    if (
+      Boolean(ra.bold) !== Boolean(rb.bold) ||
+      Boolean(ra.italic) !== Boolean(rb.italic) ||
+      Boolean(ra.underline) !== Boolean(rb.underline) ||
+      Boolean(ra.strike) !== Boolean(rb.strike) ||
+      Boolean(ra.highlight) !== Boolean(rb.highlight) ||
+      Boolean(ra.code) !== Boolean(rb.code) ||
+      Boolean(ra.wikilink) !== Boolean(rb.wikilink) ||
+      (ra.link ?? '') !== (rb.link ?? '') ||
+      Boolean(ra.tag) !== Boolean(rb.tag) ||
+      Boolean(ra.latex) !== Boolean(rb.latex) ||
+      Boolean(ra.latexDisplay) !== Boolean(rb.latexDisplay) ||
+      (ra.color ?? '') !== (rb.color ?? '') ||
+      (ra.font ?? '') !== (rb.font ?? '')
+    ) {
       return false;
     }
   }
   return true;
 }
 
+export function normalizeExternalLinkHref(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  if (/^neuron-img:\/\//i.test(trimmed)) return null;
+  if (/^(?:javascript|data|vbscript):/i.test(trimmed)) return null;
+  if (/^(?:https?:\/\/|mailto:)/i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
+        return trimmed;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  if (/^www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:[/?#][^\s]*)?$/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return null;
+}
+
+function splitBareUrlTrailingPunctuation(rawUrl: string): { url: string; trailing: string } {
+  let url = rawUrl;
+  let trailing = '';
+  while (url.length > 0) {
+    const ch = url[url.length - 1];
+    if (ch === '.' || ch === ',' || ch === '!' || ch === '?' || ch === ';' || ch === ':') {
+      trailing = ch + trailing;
+      url = url.slice(0, -1);
+      continue;
+    }
+    if (ch === ')') {
+      const opens = (url.match(/\(/g) ?? []).length;
+      const closes = (url.match(/\)/g) ?? []).length;
+      if (closes > opens) {
+        trailing = ch + trailing;
+        url = url.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return { url, trailing };
+}
+
 const WYSIWYG_INLINE_PATTERN =
-  '(\\{color:#[0-9a-fA-F]{3,8}\\}[\\s\\S]*?\\{/color\\}|<u>[^<\\n]+?</u>|`[^`\\n]+`|\\*\\*\\*[^*\\n]+?\\*\\*\\*|___[^_\\n]+?___|\\*\\*[^*\\n]+?\\*\\*|__[^_\\n]+?__|\\+\\+[^+\\n]+?\\+\\+|(?<!\\*)\\*[^*\\s][^*\\n]*?\\*|(?<!\\*)\\*[^*\\s]\\*|~~[^~\\n]+?~~|==[^=\\n]+?==|\\[\\[[^\\]\\n]+?\\]\\])';
+  '(\\{font:[a-zA-Z0-9_-]+\\}[\\s\\S]*?\\{/font\\}|\\{color:#[0-9a-fA-F]{3,8}\\}[\\s\\S]*?\\{/color\\}|<u>[^<\\n]+?</u>|`[^`\\n]+`|\\$\\$[^$\\n]+?\\$\\$|\\$(?!\\s)[^$\\n]*?[^\\s$\\\\]\\$|\\$[A-Za-z0-9\\\\]\\$|#\\[[^\\]\\n]+?\\]|\\[[^\\]\\n]+?\\]\\((?:https?:\\/\\/|mailto:)[^\\s)\\n]+\\)|https?:\\/\\/[^\\s<>\\]"\'`]+|www\\.[a-zA-Z0-9-]+(?:\\.[a-zA-Z0-9-]+)+(?:\\/[^\\s<>\\]"\'`]*)?|\\*\\*\\*[^*\\n]+?\\*\\*\\*|___[^_\\n]+?___|\\*\\*[^*\\n]+?\\*\\*|__[^_\\n]+?__|\\+\\+[^+\\n]+?\\+\\+|(?<!\\*)\\*[^*\\s][^*\\n]*?\\*|(?<!\\*)\\*[^*\\s]\\*|~~[^~\\n]+?~~|==[^=\\n]+?==|\\[\\[[^\\]\\n]+?\\]\\])';
 
 export function inlineMarkdownToRuns(
   markdown: string,
   inherited: Omit<StyledRun, 'text'> = {},
+  options?: { latexEnabled?: boolean },
 ): StyledRun[] {
   if (!markdown) return [];
+  const latexEnabled = options?.latexEnabled !== false;
   const runs: StyledRun[] = [];
   const regex = new RegExp(WYSIWYG_INLINE_PATTERN, 'g');
   let cursor = 0;
@@ -101,45 +200,129 @@ export function inlineMarkdownToRuns(
 
     const raw = match[0];
 
-    if (raw.startsWith('{color:')) {
+    if (raw.startsWith('{font:')) {
+      const closeBrace = raw.indexOf('}');
+      const fontId = raw.slice('{font:'.length, closeBrace);
+      const inner = raw.slice(closeBrace + 1, raw.length - '{/font}'.length);
+      runs.push(
+        ...inlineMarkdownToRuns(
+          inner,
+          {
+            ...inherited,
+            font: inherited.font ?? fontId,
+          },
+          options,
+        ),
+      );
+    } else if (raw.startsWith('{color:')) {
       const closeBrace = raw.indexOf('}');
       const hex = raw.slice('{color:'.length, closeBrace);
       const inner = raw.slice(closeBrace + 1, raw.length - '{/color}'.length);
       runs.push(
-        ...inlineMarkdownToRuns(inner, {
-          ...inherited,
-          color: inherited.color ?? hex,
-        }),
+        ...inlineMarkdownToRuns(
+          inner,
+          {
+            ...inherited,
+            color: inherited.color ?? hex,
+          },
+          options,
+        ),
       );
     } else if (raw.startsWith('<u>') && raw.endsWith('</u>')) {
       const inner = raw.slice(3, raw.length - 4);
-      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, underline: true }));
+      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, underline: true }, options));
     } else if (raw.startsWith('`')) {
       runs.push({
         ...inherited,
         text: raw.slice(1, raw.length - 1),
         code: true,
       });
+    } else if (raw.startsWith('$$') && raw.endsWith('$$')) {
+      const tex = raw.slice(2, raw.length - 2).trim();
+      if (latexEnabled && tex) {
+        runs.push({
+          ...inherited,
+          text: tex,
+          latex: true,
+          latexDisplay: true,
+        });
+      } else {
+        runs.push({ ...inherited, text: raw });
+      }
+    } else if (raw.startsWith('$') && raw.endsWith('$')) {
+      const tex = raw.slice(1, raw.length - 1).trim();
+      if (latexEnabled && tex) {
+        runs.push({
+          ...inherited,
+          text: tex,
+          latex: true,
+        });
+      } else {
+        runs.push({ ...inherited, text: raw });
+      }
+    } else if (raw.startsWith('#[') && raw.endsWith(']')) {
+      const tagText = normalizeTagText(raw.slice(2, raw.length - 1));
+      if (tagText) {
+        runs.push({
+          ...inherited,
+          text: tagText,
+          tag: true,
+        });
+      } else {
+        runs.push({ ...inherited, text: raw });
+      }
+    } else if (raw.startsWith('[') && /^\[[^\]\n]+?\]\((?:https?:\/\/|mailto:)[^\s)\n]+\)$/i.test(raw)) {
+      const mid = raw.indexOf('](');
+      const label = raw.slice(1, mid);
+      const hrefRaw = raw.slice(mid + 2, -1);
+      const safeHref = normalizeExternalLinkHref(hrefRaw);
+      if (safeHref) {
+        runs.push({
+          ...inherited,
+          text: label,
+          link: safeHref,
+        });
+      } else {
+        runs.push({ ...inherited, text: raw });
+      }
+    } else if (/^(?:https?:\/\/|www\.)/i.test(raw)) {
+      const { url, trailing } = splitBareUrlTrailingPunctuation(raw);
+      const safeHref = normalizeExternalLinkHref(url);
+      if (safeHref) {
+        runs.push({
+          ...inherited,
+          text: url,
+          link: safeHref,
+        });
+        if (trailing) {
+          runs.push({
+            ...inherited,
+            text: trailing,
+          });
+        }
+      } else {
+        runs.push({ ...inherited, text: raw });
+      }
     } else if (raw.startsWith('***') || raw.startsWith('___')) {
       const inner = raw.slice(3, raw.length - 3);
       runs.push(
-        ...inlineMarkdownToRuns(inner, { ...inherited, bold: true, italic: true }),
+        ...inlineMarkdownToRuns(inner, { ...inherited, bold: true, italic: true }, options),
       );
     } else if (raw.startsWith('**')) {
       const inner = raw.slice(2, raw.length - 2);
-      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, bold: true }));
+      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, bold: true }, options));
     } else if (raw.startsWith('__') || raw.startsWith('++')) {
       const inner = raw.slice(2, raw.length - 2);
-      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, underline: true }));
+      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, underline: true }, options));
     } else if (raw.startsWith('*')) {
       const inner = raw.slice(1, raw.length - 1);
-      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, italic: true }));
+      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, italic: true }, options));
     } else if (raw.startsWith('~~')) {
       const inner = raw.slice(2, raw.length - 2);
-      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, strike: true }));
+      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, strike: true }, options));
     } else if (raw.startsWith('==')) {
       const inner = raw.slice(2, raw.length - 2);
-      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, highlight: true }));
+      runs.push(...inlineMarkdownToRuns(inner, { ...inherited, highlight: true }, options));
     } else if (raw.startsWith('[[')) {
       const inner = raw.slice(2, raw.length - 2);
       runs.push({
@@ -260,6 +443,135 @@ export function applyRunColor(
   return mergeRuns([...before, ...updatedTarget, ...after]);
 }
 
+export function applyRunFont(
+  runs: StyledRun[],
+  start: number,
+  end: number,
+  fontId: string | null,
+): StyledRun[] {
+  if (start === end) return runs;
+  const { before, target, after } = sliceRunsRange(runs, start, end);
+  const cleanFont = fontId?.trim() || null;
+  const updatedTarget = target.map((run) => {
+    const copy = { ...run };
+    if (cleanFont) {
+      copy.font = cleanFont;
+    } else {
+      delete copy.font;
+    }
+    return copy;
+  });
+  return mergeRuns([...before, ...updatedTarget, ...after]);
+}
+
+function extractTypingStyle(run: StyledRun): TypingStyle {
+  const style: TypingStyle = {};
+  if (run.bold) style.bold = true;
+  if (run.italic) style.italic = true;
+  if (run.underline) style.underline = true;
+  if (run.strike) style.strike = true;
+  if (run.highlight) style.highlight = true;
+  if (run.code) style.code = true;
+  if (run.wikilink) style.wikilink = true;
+  if (run.color) style.color = run.color;
+  if (run.font) style.font = run.font;
+  return style;
+}
+
+export function getEffectiveStyleAtOffset(
+  runs: StyledRun[],
+  offset: number,
+): TypingStyle {
+  if (runs.length === 0) return {};
+  if (offset <= 0) {
+    return extractTypingStyle(runs[0]);
+  }
+  let pos = 0;
+  for (const run of runs) {
+    const end = pos + run.text.length;
+    if (offset <= end && run.text.length > 0) {
+      return extractTypingStyle(run);
+    }
+    pos = end;
+  }
+  return extractTypingStyle(runs[runs.length - 1]);
+}
+
+export function toggleTypingStyleProp(
+  style: TypingStyle,
+  prop: InlineToggleProp,
+): TypingStyle {
+  const next: TypingStyle = { ...style };
+  if (next[prop]) {
+    delete next[prop];
+  } else {
+    next[prop] = true;
+  }
+  return next;
+}
+
+export function hasAnyActiveTypingMark(style: TypingStyle): boolean {
+  return Boolean(
+    style.bold ||
+      style.italic ||
+      style.underline ||
+      style.strike ||
+      style.highlight ||
+      style.code ||
+      style.wikilink ||
+      style.color ||
+      style.font,
+  );
+}
+
+export function formatTypingStyleAttribute(style: TypingStyle | null | undefined): string {
+  if (!style) return '';
+  const active: string[] = [];
+  if (style.bold) active.push('bold');
+  if (style.italic) active.push('italic');
+  if (style.underline) active.push('underline');
+  if (style.strike) active.push('strike');
+  if (style.highlight) active.push('highlight');
+  if (style.code) active.push('code');
+  if (style.wikilink) active.push('wikilink');
+  return active.join(',');
+}
+
+export function applyExplicitStyleToRange(
+  runs: StyledRun[],
+  start: number,
+  end: number,
+  style: TypingStyle,
+): StyledRun[] {
+  if (start === end) return runs;
+  const { before, target, after } = sliceRunsRange(runs, start, end);
+  const updatedTarget = target.map((run) => {
+    const next: StyledRun = { text: run.text };
+    if (style.bold) next.bold = true;
+    if (style.italic) next.italic = true;
+    if (style.underline) next.underline = true;
+    if (style.strike) next.strike = true;
+    if (style.highlight) next.highlight = true;
+    if (style.code) next.code = true;
+    if (style.wikilink) next.wikilink = true;
+    if (style.color) next.color = style.color;
+    if (style.font) next.font = style.font;
+    return next;
+  });
+  return mergeRuns([...before, ...updatedTarget, ...after]);
+}
+
+export function clearRunsFormat(
+  runs: StyledRun[],
+  start: number,
+  end: number,
+): StyledRun[] {
+  if (start === end) return runs;
+  const { before, target, after } = sliceRunsRange(runs, start, end);
+  const cleared = target.map((run) => ({ text: run.text }));
+  return mergeRuns([...before, ...cleared, ...after]);
+}
+
 export function replaceVisibleRangeInRuns(
   runs: StyledRun[],
   start: number,
@@ -277,6 +589,7 @@ export function replaceVisibleRangeInRuns(
         code: target[0].code,
         wikilink: target[0].wikilink,
         color: target[0].color,
+        font: target[0].font,
       }
     : {};
   return mergeRuns([
@@ -291,9 +604,19 @@ export function runsToInlineMarkdown(runs: StyledRun[]): string {
   return merged
     .map((run) => {
       let out = run.text;
-      if (run.code) {
+      if (run.latex) {
+        out = run.latexDisplay ? `$$${out}$$` : `$${out}$`;
+      } else if (run.tag) {
+        out = `#[${out}]`;
+      } else if (run.code) {
         out = `\`${out}\``;
       } else {
+        if (run.link) {
+          const normalizedTextHref = normalizeExternalLinkHref(out);
+          if (normalizedTextHref !== run.link) {
+            out = `[${out}](${run.link})`;
+          }
+        }
         if (run.wikilink) out = `[[${out}]]`;
         if (run.bold) out = `**${out}**`;
         if (run.italic) out = `*${out}*`;
@@ -303,6 +626,9 @@ export function runsToInlineMarkdown(runs: StyledRun[]): string {
       }
       if (run.color) {
         out = `{color:${run.color}}${out}{/color}`;
+      }
+      if (run.font) {
+        out = `{font:${run.font}}${out}{/font}`;
       }
       return out;
     })
@@ -363,11 +689,40 @@ function renderTextWithCustomEmojis(
 export function runsToHtml(
   runs: StyledRun[],
   resolveEmoji?: EmojiResolver,
+  resolveFont: FontCssResolver = (fontId) => resolveFontCssFamily(fontId),
 ): string {
   const merged = mergeRuns(runs);
   if (merged.length === 0) return '';
+  const wrapFont = (html: string, fontId?: string) => {
+    if (!fontId) return html;
+    const css = resolveFont(fontId) ?? fontId;
+    return `<span data-neuron-font="${escapeHtmlAttr(fontId)}" style="font-family: ${escapeHtmlAttr(css)};">${html}</span>`;
+  };
   return merged
     .map((run) => {
+      if (run.latex) {
+        const rendered = renderLatexToHtml(run.text, Boolean(run.latexDisplay));
+        const safeTex = escapeHtmlAttr(run.text);
+        const cls = run.latexDisplay
+          ? 'neuron-latex neuron-latex-display'
+          : 'neuron-latex neuron-latex-inline';
+        let out = `<span contenteditable="false" data-latex="${safeTex}" data-latex-display="${run.latexDisplay ? '1' : '0'}" title="Click to edit math" class="${cls}">${rendered.html}</span>`;
+        if (run.color) {
+          const safeColor = escapeHtmlAttr(run.color);
+          out = `<span data-neuron-color="${safeColor}" style="color: ${safeColor};">${out}</span>`;
+        }
+        return wrapFont(out, run.font);
+      }
+      if (run.tag) {
+        const safeTag = escapeHtmlAttr(run.text);
+        let out = `<span contenteditable="false" data-tag="${safeTag}" role="button" tabindex="-1" title="Search tag #${safeTag}" class="neuron-tag"><span class="neuron-tag-hash" aria-hidden="true">#</span>${escapeHtmlText(run.text)}</span>`;
+        if (run.color) {
+          const safeColor = escapeHtmlAttr(run.color);
+          out = `<span data-neuron-color="${safeColor}" style="color: ${safeColor};">${out}</span>`;
+        }
+        return wrapFont(out, run.font);
+      }
+
       let inner = renderTextWithCustomEmojis(run.text, resolveEmoji);
       if (run.code) {
         inner = `<code class="neuron-inline-code rounded-[3px] px-1" style="background-color: var(--neuron-surface); color: var(--neuron-accent);">${inner}</code>`;
@@ -393,12 +748,18 @@ export function runsToHtml(
         if (run.bold) {
           inner = `<strong>${inner}</strong>`;
         }
+        if (run.link) {
+          const safeHref = escapeHtmlAttr(run.link);
+          const isAutoBare = normalizeExternalLinkHref(run.text) === run.link;
+          const autoAttr = isAutoBare ? ' data-neuron-link-auto="1"' : '';
+          inner = `<a href="${safeHref}" data-neuron-link="${safeHref}"${autoAttr} target="_blank" rel="noopener noreferrer" title="Open ${safeHref} in default browser" class="neuron-link">${inner}</a>`;
+        }
       }
       if (run.color && !run.wikilink) {
         const safeColor = escapeHtmlAttr(run.color);
         inner = `<span data-neuron-color="${safeColor}" style="color: ${safeColor};">${inner}</span>`;
       }
-      return inner;
+      return wrapFont(inner, run.font);
     })
     .join('');
 }
@@ -406,8 +767,13 @@ export function runsToHtml(
 export function inlineMarkdownToHtml(
   markdown: string,
   resolveEmoji?: EmojiResolver,
+  options?: { latexEnabled?: boolean; resolveFont?: FontCssResolver },
 ): string {
-  return runsToHtml(inlineMarkdownToRuns(markdown), resolveEmoji);
+  return runsToHtml(
+    inlineMarkdownToRuns(markdown, {}, options),
+    resolveEmoji,
+    options?.resolveFont,
+  );
 }
 
 function rgbOrHexToHex(rawColor: string | null | undefined): string | undefined {
@@ -462,6 +828,24 @@ export function domToRuns(
     return [{ ...inherited, text: atomicEmoji }];
   }
 
+  const atomicLatex = node.getAttribute?.('data-latex');
+  if (atomicLatex !== null && atomicLatex !== undefined) {
+    const isDisplay = node.getAttribute?.('data-latex-display') === '1';
+    return [
+      {
+        ...inherited,
+        text: atomicLatex,
+        latex: true,
+        ...(isDisplay ? { latexDisplay: true } : {}),
+      },
+    ];
+  }
+
+  const atomicTag = node.getAttribute?.('data-tag');
+  if (atomicTag !== null && atomicTag !== undefined) {
+    return [{ ...inherited, text: atomicTag, tag: true }];
+  }
+
   const nextStyle: Omit<StyledRun, 'text'> = { ...inherited };
 
   if (tag === 'STRONG' || tag === 'B') nextStyle.bold = true;
@@ -475,6 +859,18 @@ export function domToRuns(
     nextStyle.wikilink = true;
   }
 
+  const rawLinkAttr =
+    node.getAttribute?.('data-neuron-link') ??
+    (tag === 'A' ? node.getAttribute?.('href') : null);
+  const isAutoBareLink = node.getAttribute?.('data-neuron-link-auto') === '1';
+
+  if (rawLinkAttr && !isAutoBareLink) {
+    const safeHref = normalizeExternalLinkHref(rawLinkAttr);
+    if (safeHref) {
+      nextStyle.link = safeHref;
+    }
+  }
+
   const explicitColor = node.getAttribute?.('data-neuron-color');
   if (explicitColor) {
     nextStyle.color = explicitColor;
@@ -486,11 +882,23 @@ export function domToRuns(
     if (c) nextStyle.color = c;
   }
 
+  const explicitFont = node.getAttribute?.('data-neuron-font');
+  if (explicitFont) {
+    nextStyle.font = explicitFont;
+  }
+
   const out: StyledRun[] = [];
   const children = node.childNodes;
   for (let i = 0; i < children.length; i++) {
     out.push(...domToRuns(children[i], nextStyle));
   }
+
+  if (isAutoBareLink) {
+    // Re-parse edited auto-linked bare URL text so typing paths updates href and typing spaces exits the link cleanly
+    const plain = runsToPlainText(out);
+    return inlineMarkdownToRuns(plain, nextStyle);
+  }
+
   return mergeRuns(out);
 }
 
@@ -499,12 +907,13 @@ export function domToInlineMarkdown(root: DomNodeLike): string {
 }
 
 /**
- * Expands any closed inline markdown syntax written inside plain DOM text runs (e.g. **bold**, *italic*, __underline__, ==highlight==, [[link]])
+ * Expands any closed inline markdown syntax written inside plain DOM text runs (e.g. **bold**, *italic*, __underline__, ==highlight==, [[link]], https://...)
  * into true styled WYSIWYG runs and returns updated markdown + adjusted visible caret offset.
  */
 export function expandPlainRunsInlineShortcuts(
   runs: StyledRun[],
   visibleCaretOffset: number,
+  options?: { latexEnabled?: boolean },
 ): { runs: StyledRun[]; visibleCaretOffset: number; changed: boolean } {
   let changed = false;
   const origCaret = visibleCaretOffset;
@@ -515,17 +924,22 @@ export function expandPlainRunsInlineShortcuts(
   for (const run of runs) {
     const startOff = runningPlainOffset;
     const endOff = startOff + run.text.length;
-    if (!run.code && !run.wikilink) {
-      const reparsed = inlineMarkdownToRuns(run.text, {
-        bold: run.bold,
-        italic: run.italic,
-        underline: run.underline,
-        strike: run.strike,
-        highlight: run.highlight,
-        color: run.color,
-      });
+    if (!run.code && !run.wikilink && !run.tag && !run.latex && !run.link) {
+      const reparsed = inlineMarkdownToRuns(
+        run.text,
+        {
+          bold: run.bold,
+          italic: run.italic,
+          underline: run.underline,
+          strike: run.strike,
+          highlight: run.highlight,
+          color: run.color,
+          font: run.font,
+        },
+        options,
+      );
       const reparsedLen = runsToPlainText(reparsed).length;
-      if (reparsedLen < run.text.length) {
+      if (reparsedLen < run.text.length || !runsEqual(reparsed, [run])) {
         changed = true;
         const delta = run.text.length - reparsedLen;
         if (origCaret >= endOff) {
@@ -556,7 +970,23 @@ export function convertCompletedInlineShortcuts(
 ): { markdown: string; visibleCaretOffset: number; changed: boolean } {
   const runs = inlineMarkdownToRuns(markdown);
   const plainLen = runsToPlainText(runs).length;
-  if (plainLen < markdown.length && runs.some((r) => r.bold || r.italic || r.underline || r.highlight || r.wikilink || r.strike || r.code || r.color)) {
+  if (
+    plainLen < markdown.length &&
+    runs.some(
+      (r) =>
+        r.bold ||
+        r.italic ||
+        r.underline ||
+        r.highlight ||
+        r.wikilink ||
+        r.tag ||
+        r.latex ||
+        r.strike ||
+        r.code ||
+        r.color ||
+        r.font,
+    )
+  ) {
     return {
       markdown: runsToInlineMarkdown(runs),
       visibleCaretOffset: Math.min(visibleCaretOffset, plainLen),
@@ -569,6 +999,17 @@ export function convertCompletedInlineShortcuts(
 /**
  * Measures / sets selection by visible text offsets across text nodes & emoji <img> nodes inside a contentEditable root.
  */
+function isAtomicDomElement(node: Node | null | undefined): boolean {
+  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as Element;
+  return (
+    el.tagName === 'IMG' ||
+    el.hasAttribute('data-emoji') ||
+    el.hasAttribute('data-tag') ||
+    el.hasAttribute('data-latex')
+  );
+}
+
 function getLeafLength(node: Node): number {
   if (node.nodeType === Node.TEXT_NODE) {
     return (node.textContent ?? '').replace(/\u200B/g, '').length;
@@ -577,6 +1018,10 @@ function getLeafLength(node: Node): number {
     const el = node as Element;
     const dataEmoji = el.getAttribute('data-emoji');
     if (dataEmoji) return dataEmoji.length;
+    const dataTag = el.getAttribute('data-tag');
+    if (dataTag !== null) return dataTag.length;
+    const dataLatex = el.getAttribute('data-latex');
+    if (dataLatex !== null) return dataLatex.length;
     if (el.tagName === 'IMG') {
       const emoji = el.getAttribute('alt') ?? '';
       return emoji.length || 1;
@@ -594,7 +1039,7 @@ function collectVisibleLeaves(root: Node): Node[] {
     }
     if (n.nodeType === Node.ELEMENT_NODE) {
       const el = n as Element;
-      if (el.tagName === 'IMG' || el.hasAttribute('data-emoji')) {
+      if (isAtomicDomElement(el)) {
         leaves.push(n);
         return;
       }
@@ -632,7 +1077,7 @@ export function getVisibleOffsetForDomPoint(
       }
       if (n.nodeType === Node.ELEMENT_NODE) {
         const el = n as Element;
-        if (el.tagName === 'IMG' || el.hasAttribute('data-emoji')) {
+        if (isAtomicDomElement(el)) {
           if (targetOffset > 0) total += getLeafLength(n);
           found = true;
           return;
@@ -654,7 +1099,7 @@ export function getVisibleOffsetForDomPoint(
 
     if (n.nodeType === Node.ELEMENT_NODE) {
       const el = n as Element;
-      if (el.tagName === 'IMG' || el.hasAttribute('data-emoji')) {
+      if (isAtomicDomElement(el)) {
         if (n.contains(targetNode)) {
           if (targetOffset > 0) total += getLeafLength(n);
           found = true;
@@ -693,9 +1138,7 @@ export function getVisibleSelectionOffsets(
 }
 
 function isEmojiDomElement(node: Node | null | undefined): boolean {
-  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
-  const el = node as Element;
-  return el.tagName === 'IMG' || el.hasAttribute('data-emoji');
+  return isAtomicDomElement(node);
 }
 
 function findDomPointForVisibleOffset(
@@ -951,8 +1394,11 @@ function isVisualDomNode(node: Node): boolean {
   if (node.nodeType === Node.ELEMENT_NODE) {
     const el = node as Element;
     if (el.tagName === 'BR') return false;
-    if (isEmojiDomElement(el)) return true;
-    return ((el.textContent ?? '').replace(/\u200B/g, '').length > 0) || Boolean(el.querySelector('img, [data-emoji]'));
+    if (isAtomicDomElement(el)) return true;
+    return (
+      (el.textContent ?? '').replace(/\u200B/g, '').length > 0 ||
+      Boolean(el.querySelector('img, [data-emoji], [data-tag], [data-latex]'))
+    );
   }
   return false;
 }
